@@ -604,6 +604,7 @@ func TestClaudeRewindParallelResults(t *testing.T) {
 func TestClaudeUnlinkedHistory(t *testing.T) {
 	t.Parallel()
 	for _, tail := range []string{
+		testjsonl.JoinJSONL(`{"type":"attachment","uuid":"file"}`, `{"type":"user","uuid":"next","parentUuid":"file","message":{"content":"continue"}}`),
 		`{"type":"user","uuid":"next","message":{"content":"continue"}}`,
 		`{"type":"user","uuid":"next","parentUuid":null,"isSidechain":true,"message":{"content":"continue"}}`,
 		testjsonl.JoinJSONL(`{"type":"system","subtype":"compact_boundary","uuid":"cb","parentUuid":null}`, `{"type":"user","uuid":"next","parentUuid":"cb","message":{"content":"continue"}}`),
@@ -636,7 +637,6 @@ func TestClaudeIncrementalParallelResult(t *testing.T) {
 		`{"type":"assistant","uuid":"b","parentUuid":"r2","message":{"content":"done"}}`,
 	)
 	path := createTestFile(t, "parallel.jsonl", content+"\n")
-	msgs, _, _, err := callParseClaudeSessionFrom(path, 0, 3, "r1")
-	require.NoError(t, err)
-	require.Len(t, msgs, 2)
+	_, _, _, err := callParseClaudeSessionFrom(path, 0, 3, "r1")
+	require.ErrorIs(t, err, ErrDAGDetected)
 }

@@ -1655,7 +1655,7 @@ func appendMissingEntryUUID(entries []dagEntry) bool {
 
 // hasDAGFork returns true if the entries contain a fork —
 // i.e. any entry whose parentUuid doesn't point to the
-// immediately preceding entry's uuid, except parallel tool results. Linear UUID chains
+// immediately preceding entry's uuid. Linear UUID chains
 // (each entry parenting the next) are safe for incremental
 // parsing; forks require full DAG processing. Callers skip this
 // check entirely for parseLinear-bound sessions (see
@@ -1666,9 +1666,7 @@ func hasDAGFork(entries []dagEntry, lastEntryUUID string) bool {
 		if e.uuid == "" {
 			continue // non-UUID entries are always linear
 		}
-		if lastUUID != "" &&
-			e.parentUuid != lastUUID &&
-			!(e.entryType == "user" && gjson.Get(e.line, `message.content.#(type=="tool_result")`).Exists()) {
+		if lastUUID != "" && e.parentUuid != lastUUID {
 			return true
 		}
 		lastUUID = e.uuid
@@ -1984,15 +1982,15 @@ func (parents claudeMetadataParents) add(line string) {
 	if uuid == "" {
 		return
 	}
-	parent := gjson.Get(line, "parentUuid").Str
-	if parent == "" && gjson.Get(line, "subtype").Str == "compact_boundary" {
-		parent = gjson.Get(line, "compactMetadata.preservedSegment.tailUuid").Str
-		if parent == "" {
-			parent = gjson.Get(line, "logicalParentUuid").Str
+	parent := gjson.Get(line, "parentUuid")
+	if parent.Str == "" && gjson.Get(line, "subtype").Str == "compact_boundary" {
+		parent = gjson.Get(line, "compactMetadata.preservedSegment.tailUuid")
+		if parent.Str == "" {
+			parent = gjson.Get(line, "logicalParentUuid")
 		}
 	}
-	if parent != "" || gjson.Get(line, "subtype").Str != "compact_boundary" {
-		parents[strings.Clone(uuid)] = strings.Clone(parent)
+	if parent.Str != "" || (parent.Exists() && gjson.Get(line, "subtype").Str != "compact_boundary") {
+		parents[strings.Clone(uuid)] = strings.Clone(parent.Str)
 	}
 }
 
