@@ -364,6 +364,31 @@ func TestForkDetection_RewindThroughMetadata(t *testing.T) {
 	assert.Equal(t, 3, result.Session.UserMessageCount)
 }
 
+func TestClaudeSessionStartHookRewind(t *testing.T) {
+	t.Parallel()
+	const hook = `{"type":"attachment","uuid":"hook","parentUuid":null,"attachment":{"type":"hook_success","hookEvent":"SessionStart"}}`
+	const first = `{"type":"user","uuid":"first","parentUuid":"hook","message":{"content":"start"}}`
+	const reply = `{"type":"assistant","uuid":"reply","parentUuid":"first","message":{"content":"reply"}}`
+
+	t.Run("mid-session", func(t *testing.T) {
+		content := testjsonl.JoinJSONL(hook, first, reply,
+			`{"type":"user","uuid":"old","parentUuid":"reply","message":{"content":"discard"}}`,
+			`{"type":"user","uuid":"new","parentUuid":"reply","message":{"content":"keep"}}`,
+		)
+		result := parseTestContent(t, "mid.jsonl", content, 1)[0]
+		require.Len(t, result.Messages, 3)
+		assertMessage(t, result.Messages[2], RoleUser, "keep")
+	})
+	t.Run("first prompt", func(t *testing.T) {
+		content := testjsonl.JoinJSONL(hook, first, reply,
+			`{"type":"user","uuid":"new","parentUuid":"hook","message":{"content":"replacement"}}`,
+		)
+		result := parseTestContent(t, "first.jsonl", content, 1)[0]
+		require.Len(t, result.Messages, 1)
+		assert.Equal(t, "replacement", result.Session.FirstMessage)
+	})
+}
+
 func TestForkDetection_MultipleRoots(t *testing.T) {
 	t.Parallel()
 	// Rewinding the first prompt starts a new root.

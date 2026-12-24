@@ -1991,7 +1991,7 @@ func (parents claudeMetadataParents) add(line string) {
 			parent = gjson.Get(line, "logicalParentUuid").Str
 		}
 	}
-	if parent != "" {
+	if parent != "" || gjson.Get(line, "subtype").Str != "compact_boundary" {
 		parents[strings.Clone(uuid)] = strings.Clone(parent)
 	}
 }
@@ -2033,7 +2033,7 @@ func parseDAG(
 			uuidSet[e.uuid] = struct{}{}
 		}
 		if e.parentUuid == "" {
-			if i > 0 && (e.entryType != "user" || gjson.Get(e.line, "parentUuid").Raw != "null" || gjson.Get(e.line, "isSidechain").Bool()) {
+			if i > 0 && (e.entryType != "user" || !gjson.Get(e.line, "parentUuid").Exists() || gjson.Get(e.line, "isSidechain").Bool()) {
 				roots = nil
 				break
 			}
