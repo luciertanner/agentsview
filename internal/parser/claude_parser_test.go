@@ -3489,3 +3489,43 @@ func TestClaudeIncrementalParentBeforeOffset(t *testing.T) {
 	require.Len(t, msgs, 1)
 	assert.Equal(t, "time", msgs[0].SourceParentUUID)
 }
+
+func TestParseClaudeSessionFrom_ParallelResults(t *testing.T) {
+	t.Parallel()
+	initial := testjsonl.JoinJSONL(
+		`{"type":"user","uuid":"u","message":{"content":"go"}}`,
+		`{"type":"assistant","uuid":"a1","parentUuid":"u","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}`,
+		`{"type":"assistant","uuid":"a2","parentUuid":"a1","message":{"id":"m2","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{}}]}}`,
+	)
+	results := testjsonl.JoinJSONL(
+		`{"type":"user","uuid":"r1","parentUuid":"a1","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"one"}]}}`,
+		`{"type":"user","uuid":"r2","parentUuid":"a2","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"two"}]}}`,
+	)
+	for _, parent := range []string{"a1", "missing", "discarded"} {
+		t.Run(parent, func(t *testing.T) {
+			t.Parallel()
+			prefix := initial
+			if parent == "discarded" {
+				prefix = strings.Replace(initial, `"parentUuid":"a1"`, `"parentUuid":"u"`, 1)
+			}
+			appendix := results
+			if parent == "missing" {
+				appendix = strings.Replace(results, "a1", "missing", 1)
+			}
+			path := createTestFile(t, "parallel.jsonl", prefix+appendix)
+			msgs, _, _, _, err := claudeParseSessionFrom(t.Context(), path, int64(len(prefix)), claudeIncrementalScan{
+				startOrdinal: 3, lastEntryUUID: "a2", storedLinearParse: new(false),
+			})
+			if parent != "a1" {
+				require.ErrorIs(t, err, ErrDAGDetected)
+				return
+			}
+			require.NoError(t, err)
+			full, err := parseClaudeSession(path, "proj", "local")
+			require.NoError(t, err)
+			require.Len(t, full, 1)
+			require.Len(t, full[0].Messages, 5)
+			assert.Equal(t, full[0].Messages[3:], msgs)
+		})
+	}
+}

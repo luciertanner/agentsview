@@ -1341,16 +1341,24 @@ func claudeParseSessionFrom(
 	} else if (dagBound || scan.lastEntryUUID != "") &&
 		appendMissingEntryUUID(entries) {
 		return nil, nil, time.Time{}, 0, needsFullParse(ErrDAGDetected, "conversation fork")
-	} else if hasDAGFork(entries, scan.lastEntryUUID) {
+	} else if hasDAGFork(entries, scan.lastEntryUUID, nil) {
+		turn := make(map[string]bool)
 		if offset > 0 && scan.lastEntryUUID != "" {
-			if err := metadataParents.seed(ctx, path, offset); err != nil {
+			var tip string
+			for _, e := range entries {
+				if isClaudeToolResult(e) {
+					tip = scan.lastEntryUUID
+					break
+				}
+			}
+			if err := metadataParents.seed(ctx, path, offset, tip, turn); err != nil {
 				return nil, nil, time.Time{}, 0, err
 			}
 			for i := range entries {
 				entries[i].parentUuid = metadataParents.resolve(entries[i].parentUuid)
 			}
 		}
-		if hasDAGFork(entries, scan.lastEntryUUID) {
+		if hasDAGFork(entries, scan.lastEntryUUID, turn) {
 			return nil, nil, time.Time{}, 0, needsFullParse(ErrDAGDetected, "conversation fork")
 		}
 	}
@@ -1655,22 +1663,27 @@ func appendMissingEntryUUID(entries []dagEntry) bool {
 	return false
 }
 
-// hasDAGFork returns true if the entries contain a fork —
-// i.e. any entry whose parentUuid doesn't point to the
-// immediately preceding entry's uuid. Linear UUID chains
-// (each entry parenting the next) are safe for incremental
-// parsing; forks require full DAG processing. Callers skip this
-// check entirely for parseLinear-bound sessions (see
-// claudeIncrementalScan.storedLinearParse).
-func hasDAGFork(entries []dagEntry, lastEntryUUID string) bool {
+func isClaudeToolResult(e dagEntry) bool {
+	return e.entryType == "user" && gjson.Get(e.line, `message.content.#(type=="tool_result")`).Exists()
+}
+
+// Parallel tool results can point back to different assistant messages
+// in the same turn. Only allow parents verified on the active chain.
+func hasDAGFork(entries []dagEntry, lastEntryUUID string, turn map[string]bool) bool {
 	lastUUID := lastEntryUUID
 	for _, e := range entries {
 		if e.uuid == "" {
 			continue // non-UUID entries are always linear
 		}
-		if lastUUID != "" &&
-			e.parentUuid != lastUUID {
+		if lastUUID != "" && e.parentUuid != lastUUID && !(turn[e.parentUuid] && isClaudeToolResult(e)) {
 			return true
+		}
+		if turn != nil {
+			if e.entryType == "assistant" {
+				turn[e.uuid] = true
+			} else if !isClaudeToolResult(e) {
+				clear(turn)
+			}
 		}
 		lastUUID = e.uuid
 	}
@@ -1958,7 +1971,7 @@ func parseLinear(
 type claudeMetadataParents map[string]string
 
 // The first appended message can point to metadata in the previous window.
-func (parents claudeMetadataParents) seed(ctx context.Context, path string, offset int64) error {
+func (parents claudeMetadataParents) seed(ctx context.Context, path string, offset int64, tip string, turn map[string]bool) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -1970,11 +1983,24 @@ func (parents claudeMetadataParents) seed(ctx context.Context, path string, offs
 		if err != nil || !ok {
 			return err
 		}
-		switch gjson.GetBytes(line, "type").Str {
+		kind := gjson.GetBytes(line, "type").Str
+		switch kind {
 		case "user", "assistant":
-			return nil
+			if tip == "" {
+				return nil
+			}
+			if gjson.GetBytes(line, "uuid").Str != tip {
+				continue
+			}
+			if kind == "assistant" {
+				turn[tip] = true
+			} else if !isClaudeToolResult(dagEntry{entryType: kind, line: string(line)}) {
+				return nil
+			}
+			tip = gjson.GetBytes(line, "parentUuid").Str
 		case "system", "attachment", "progress":
 			parents.add(string(line))
+			tip = parents.resolve(tip)
 		}
 	}
 	return ctx.Err()
