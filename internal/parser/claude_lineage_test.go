@@ -406,7 +406,7 @@ func TestClaudeBackgroundForkBoundaryRetryFailsOpen(t *testing.T) {
 	assert.Empty(t, excluded)
 	assert.Empty(t, results[0].Session.ParentSessionID)
 	var contents []string
-	for _, m := range results[0].Messages {
+	for _, m := range keptClaudeMessages(t, results[0].Messages, 1) {
 		contents = append(contents, m.Content)
 	}
 	assert.Contains(t, contents, "first question")

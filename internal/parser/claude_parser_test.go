@@ -2282,14 +2282,14 @@ func TestParseClaudeSessionFrom_RewindOntoFilteredEntryFallsBack(
 
 	// The full parse resolves the fork: u2 has children a2 and a3, and
 	// the small-gap retry heuristic follows the latest branch, so a2
-	// is dropped and a3 becomes the tail.
+	// is withdrawn and a3 becomes the tail.
 	results, err := parseClaudeSession(path, "proj", "local")
 	require.NoError(t, err)
 	require.Len(t, results, 1)
 	require.NotNil(t, results[0].Session.ClaudeLinearParse)
 	assert.False(t, *results[0].Session.ClaudeLinearParse)
 	var contents []string
-	for _, m := range results[0].Messages {
+	for _, m := range keptClaudeMessages(t, results[0].Messages, 1) {
 		contents = append(contents, m.Content)
 	}
 	assert.NotContains(t, contents, "first answer")

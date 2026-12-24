@@ -74,6 +74,8 @@ type dagEntry struct {
 	// hidden marks copied ancestry a marked fork keeps only as branch
 	// history, whatever the row's own type or origin.
 	hidden bool
+	// withdrawn rows belong to a turn the user rewound.
+	withdrawn bool
 }
 
 func (e dagEntry) sourceParent() string {
@@ -2031,7 +2033,8 @@ func parseDAG(
 			uuidSet[e.uuid] = struct{}{}
 		}
 		if e.parentUuid == "" {
-			if i > 0 && (e.entryType != "user" || !gjson.Get(e.line, "parentUuid").Exists() || gjson.Get(e.line, "isSidechain").Bool()) {
+			if i > 0 && (e.entryType != "user" || !gjson.Get(e.line, "parentUuid").Exists() ||
+				gjson.Get(e.line, "isSidechain").Bool() || gjson.Get(e.line, "isCompactSummary").Bool()) {
 				roots = nil
 				break
 			}
@@ -2093,7 +2096,7 @@ func parseDAG(
 
 	walkBranch = func(startIdx int, ownerID string) ([]int, error) {
 		var path []int
-		parallel := false
+		unordered := false
 		current := startIdx
 
 		for current >= 0 {
@@ -2134,7 +2137,7 @@ func parseDAG(
 					return nil, err
 				}
 				path = append(path, side...)
-				parallel = true
+				unordered = true
 			}
 			kids = candidates
 			if len(kids) == 0 {
@@ -2142,8 +2145,26 @@ func parseDAG(
 			}
 			firstChildTurns, channelTurns := subtreeTurns[kids[0]], subtreeChannel[kids[0]]
 			if firstChildTurns <= forkThreshold {
-				// Small-gap retry: follow the last child.
+				// Small-gap retry: follow the last child. Keep the replies
+				// it replaced as hidden rows, since they were billed.
 				current = kids[len(kids)-1]
+				for pending := kids[:len(kids)-1]; len(pending) > 0; {
+					idx := pending[len(pending)-1]
+					pending = pending[:len(pending)-1]
+					if err := contextErrEvery(ctx, len(path)); err != nil {
+						return nil, err
+					}
+					if entries[idx].withdrawn {
+						continue
+					}
+					// Repeated UUIDs share the kept reply's continuation.
+					if entries[idx].uuid != entries[current].uuid {
+						pending = append(pending, children[entries[idx].uuid]...)
+					}
+					entries[idx].withdrawn = true
+					path = append(path, idx)
+				}
+				unordered = true
 			} else {
 				mainKid, forkKids := kids[0], kids[1:]
 				if firstChildTurns-channelTurns <= forkThreshold {
@@ -2170,7 +2191,7 @@ func parseDAG(
 			}
 		}
 
-		if parallel {
+		if unordered {
 			slices.Sort(path)
 		}
 		return path, ctx.Err()
@@ -2196,7 +2217,9 @@ func parseDAG(
 		}
 		for i, b := range branches {
 			for _, idx := range b.indices {
-				owners[entries[idx].uuid] = i
+				if !entries[idx].withdrawn {
+					owners[entries[idx].uuid] = i
+				}
 			}
 		}
 	}
@@ -3322,13 +3345,21 @@ func extractMessagesContext(
 			endedAt = e.timestamp
 		}
 
+		emit := func(msg ParsedMessage) {
+			if e.withdrawn {
+				msg.withdraw()
+			}
+			messages = append(messages, msg)
+			ordinal++
+		}
+
 		// Detect compact summaries before the user/assistant
 		// gates: Claude can emit isCompactSummary=true with
 		// either top-level type, and the record must always
 		// be persisted as a system boundary regardless.
 		if gjson.Get(e.line, "isCompactSummary").Bool() {
 			summary := extractCompactSummary(e.line)
-			messages = append(messages, ParsedMessage{
+			emit(ParsedMessage{
 				Ordinal:           ordinal,
 				Role:              RoleAssistant,
 				Content:           summary,
@@ -3343,7 +3374,6 @@ func extractMessagesContext(
 				PromptSource:      strings.Clone(gjson.Get(e.line, "promptSource").Str),
 				IsCompactBoundary: true,
 			})
-			ordinal++
 			continue
 		}
 
@@ -3377,8 +3407,7 @@ func extractMessagesContext(
 
 		if strings.TrimSpace(text) == "" && len(trs) == 0 && images.empty() {
 			if msg, ok := claudeBlankUsageMessage(e, ordinal); ok {
-				messages = append(messages, msg)
-				ordinal++
+				emit(msg)
 			}
 			continue
 		}
@@ -3390,7 +3419,7 @@ func extractMessagesContext(
 		// these as inputs, not assistant replies.
 		if e.entryType == "user" {
 			if subtype := classifyClaudeUserMessage(e.line, text); subtype != "" {
-				messages = append(messages, ParsedMessage{
+				emit(ParsedMessage{
 					Ordinal:          ordinal,
 					Role:             RoleUser,
 					Content:          text,
@@ -3405,7 +3434,6 @@ func extractMessagesContext(
 					IsSidechain:      gjson.Get(e.line, "isSidechain").Bool(),
 					PromptSource:     strings.Clone(gjson.Get(e.line, "promptSource").Str),
 				})
-				ordinal++
 				continue
 			}
 			// The VS Code extension sometimes prepends an IDE-context
@@ -3422,8 +3450,7 @@ func extractMessagesContext(
 					// like the standalone classify branch does.
 					hidden.ToolResults = trs
 				}
-				messages = append(messages, hidden)
-				ordinal++
+				emit(hidden)
 				if remainder == "" && images.empty() {
 					continue
 				}
@@ -3471,8 +3498,7 @@ func extractMessagesContext(
 			msg.StopReason = strings.Clone(gjson.Get(e.line, "message.stop_reason").Str)
 		}
 
-		messages = append(messages, msg)
-		ordinal++
+		emit(msg)
 	}
 
 	webSearchCounts, err := collectClaudeWebSearchCountsContext(ctx, entries)

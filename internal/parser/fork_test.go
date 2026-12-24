@@ -24,6 +24,34 @@ func formatTime(ts time.Time) string {
 	return ts.Format(time.RFC3339)
 }
 
+func keptClaudeMessages(t *testing.T, messages []ParsedMessage, withdrawn int) []ParsedMessage {
+	t.Helper()
+	var kept []ParsedMessage
+	for _, m := range messages {
+		if m.SourceSubtype == SourceSubtypeWithdrawn {
+			assert.True(t, m.IsSystem)
+			continue
+		}
+		kept = append(kept, m)
+	}
+	require.Equal(t, withdrawn, len(messages)-len(kept))
+	return kept
+}
+
+func TestClaudeUnlinkedSummaryPreservesHistory(t *testing.T) {
+	t.Parallel()
+	results, err := parseClaudeSession("testdata/data-version-corpus/claude/project/recorded_fork_parent.jsonl", "project", "local")
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	result := results[0]
+	require.Len(t, result.Messages, 4)
+	assert.Equal(t, "Plan the migration", result.Session.FirstMessage)
+	assert.False(t, result.Messages[1].IsSystem)
+	assert.Equal(t, 5, result.Messages[1].OutputTokens)
+	assert.True(t, result.Messages[2].IsCompactBoundary)
+	assert.Equal(t, 6, result.Messages[3].OutputTokens)
+}
+
 func TestForkDetection_RepeatedUUIDKeepsSmallGapRetry(t *testing.T) {
 	t.Parallel()
 	// Each c record reaches d, so b has three user turns. Repeated visits
@@ -39,9 +67,25 @@ func TestForkDetection_RepeatedUUIDKeepsSmallGapRetry(t *testing.T) {
 		String()
 
 	results := parseTestContent(t, "repeated-uuid-retry.jsonl", content, 1)
-	require.Len(t, results[0].Messages, 2)
-	assertMessage(t, results[0].Messages[0], RoleUser, "start")
-	assertMessage(t, results[0].Messages[1], RoleUser, "retry")
+	msgs := keptClaudeMessages(t, results[0].Messages, 5)
+	require.Len(t, msgs, 2)
+	assertMessage(t, msgs[0], RoleUser, "start")
+	assertMessage(t, msgs[1], RoleUser, "retry")
+}
+
+func TestForkDetection_RepeatedReplyUUIDKeepsContinuation(t *testing.T) {
+	t.Parallel()
+	content := testjsonl.NewSessionBuilder().
+		AddClaudeUserWithUUID("2024-01-01T10:00:00Z", "start", "u", "").
+		AddClaudeAssistantWithUUID("2024-01-01T10:00:01Z", "old", "a", "u").
+		AddClaudeAssistantWithUUID("2024-01-01T10:00:02Z", "new", "a", "u").
+		AddClaudeUserWithUUID("2024-01-01T10:00:03Z", "continue", "b", "a").
+		String()
+	result := parseTestContent(t, "repeat.jsonl", content, 1)[0]
+	msgs := keptClaudeMessages(t, result.Messages, 1)
+	require.Len(t, msgs, 3)
+	assertMessage(t, msgs[1], RoleAssistant, "new")
+	assertMessage(t, msgs[2], RoleUser, "continue")
 }
 
 func TestForkDetection_LinearSession(t *testing.T) {
@@ -160,7 +204,7 @@ func TestForkDetection_SmallGapRetry(t *testing.T) {
 	// Main: a(user)->b(asst)->c(user)->d(asst) (1 user turn after fork = small gap)
 	// Retry from b: e(user)->f(asst)
 	// First branch from b has c,d — only 1 user turn (c). ≤3 = small gap.
-	// Should follow LAST child (e), so result is: a,b,e,f
+	// Only a, b, e, and f stay visible.
 	content := testjsonl.NewSessionBuilder().
 		AddClaudeUserWithUUID("2024-01-01T10:00:00Z", "hello", "a", "").
 		AddClaudeAssistantWithUUID("2024-01-01T10:00:01Z", "hi", "b", "a").
@@ -172,13 +216,14 @@ func TestForkDetection_SmallGapRetry(t *testing.T) {
 		String()
 
 	results := parseTestContent(t, "retry.jsonl", content, 1)
+	msgs := keptClaudeMessages(t, results[0].Messages, 2)
 
 	// Latest branch wins: a, b, e, f
-	assertMessageCount(t, len(results[0].Messages), 4)
-	assertMessage(t, results[0].Messages[0], RoleUser, "hello")
-	assertMessage(t, results[0].Messages[1], RoleAssistant, "hi")
-	assertMessage(t, results[0].Messages[2], RoleUser, "retry")
-	assertMessage(t, results[0].Messages[3], RoleAssistant, "retry answer")
+	assertMessageCount(t, len(msgs), 4)
+	assertMessage(t, msgs[0], RoleUser, "hello")
+	assertMessage(t, msgs[1], RoleAssistant, "hi")
+	assertMessage(t, msgs[2], RoleUser, "retry")
+	assertMessage(t, msgs[3], RoleAssistant, "retry answer")
 }
 
 func TestForkDetection_ReminderPrefixedIDEContextDoesNotPromoteObsoleteBranch(
@@ -217,9 +262,10 @@ func TestForkDetection_ReminderPrefixedIDEContextDoesNotPromoteObsoleteBranch(
 		String()
 
 	results := parseTestContent(t, "ide-context-fork.jsonl", content, 1)
-	require.Len(t, results[0].Messages, 4)
-	assert.Equal(t, "real retry", results[0].Messages[2].Content)
-	assert.Equal(t, "retry answer", results[0].Messages[3].Content)
+	msgs := keptClaudeMessages(t, results[0].Messages, 4)
+	require.Len(t, msgs, 4)
+	assert.Equal(t, "real retry", msgs[2].Content)
+	assert.Equal(t, "retry answer", msgs[3].Content)
 }
 
 func TestForkDetection_IDEEnvelopeWithDiscardedRemainderDoesNotPromoteObsoleteBranch(
@@ -248,9 +294,10 @@ func TestForkDetection_IDEEnvelopeWithDiscardedRemainderDoesNotPromoteObsoleteBr
 		String()
 
 	results := parseTestContent(t, "ide-command-fork.jsonl", content, 1)
-	require.Len(t, results[0].Messages, 4)
-	assert.Equal(t, "real retry", results[0].Messages[2].Content)
-	assert.Equal(t, "retry answer", results[0].Messages[3].Content)
+	msgs := keptClaudeMessages(t, results[0].Messages, 7)
+	require.Len(t, msgs, 4)
+	assert.Equal(t, "real retry", msgs[2].Content)
+	assert.Equal(t, "retry answer", msgs[3].Content)
 }
 
 func TestForkDetection_NoUUIDs(t *testing.T) {
@@ -358,9 +405,10 @@ func TestForkDetection_RewindThroughMetadata(t *testing.T) {
 		`{"type":"user","uuid":"next","parentUuid":"tail","message":{"content":"continue"}}`,
 	)
 	result := parseTestContent(t, "rewind.jsonl", content, 1)[0]
-	require.Len(t, result.Messages, 4)
-	assertMessage(t, result.Messages[2], RoleUser, "keep")
-	assertMessage(t, result.Messages[3], RoleUser, "continue")
+	msgs := keptClaudeMessages(t, result.Messages, 1)
+	require.Len(t, msgs, 4)
+	assertMessage(t, msgs[2], RoleUser, "keep")
+	assertMessage(t, msgs[3], RoleUser, "continue")
 	assert.Equal(t, 3, result.Session.UserMessageCount)
 }
 
@@ -377,8 +425,9 @@ func TestClaudeSessionStartHookRewind(t *testing.T) {
 			`{"type":"user","uuid":"new","parentUuid":"reply","message":{"content":"keep"}}`,
 		)
 		result := parseTestContent(t, "mid.jsonl", content, 1)[0]
-		require.Len(t, result.Messages, 3)
-		assertMessage(t, result.Messages[2], RoleUser, "keep")
+		msgs := keptClaudeMessages(t, result.Messages, 1)
+		require.Len(t, msgs, 3)
+		assertMessage(t, msgs[2], RoleUser, "keep")
 	})
 	t.Run("first prompt", func(t *testing.T) {
 		t.Parallel()
@@ -386,7 +435,8 @@ func TestClaudeSessionStartHookRewind(t *testing.T) {
 			`{"type":"user","uuid":"new","parentUuid":"hook","message":{"content":"replacement"}}`,
 		)
 		result := parseTestContent(t, "first.jsonl", content, 1)[0]
-		require.Len(t, result.Messages, 1)
+		msgs := keptClaudeMessages(t, result.Messages, 2)
+		require.Len(t, msgs, 1)
 		assert.Equal(t, "replacement", result.Session.FirstMessage)
 	})
 }
@@ -402,10 +452,11 @@ func TestForkDetection_MultipleRoots(t *testing.T) {
 	)
 
 	results := parseTestContent(t, "multi-root.jsonl", content, 1)
+	msgs := keptClaudeMessages(t, results[0].Messages, 2)
 
-	require.Len(t, results[0].Messages, 2)
-	assertMessage(t, results[0].Messages[0], RoleUser, "root two")
-	assertMessage(t, results[0].Messages[1], RoleAssistant, "reply two")
+	require.Len(t, msgs, 2)
+	assertMessage(t, msgs[0], RoleUser, "root two")
+	assertMessage(t, msgs[1], RoleAssistant, "reply two")
 	assert.Equal(t, "root two", results[0].Session.FirstMessage)
 }
 
@@ -593,8 +644,9 @@ func TestClaudeRewindParallelResults(t *testing.T) {
 		`{"type":"user","uuid":"new","parentUuid":"p","message":{"content":"keep"}}`,
 	)
 	result := parseTestContent(t, "parallel.jsonl", content, 1)[0]
+	msgs := keptClaudeMessages(t, result.Messages, 1)
 	var ids, parents []string
-	for _, m := range result.Messages {
+	for _, m := range msgs {
 		ids = append(ids, m.SourceUUID)
 		parents = append(parents, m.SourceParentUUID)
 	}

@@ -97,8 +97,9 @@ func TestClaudePeerRewindKeepsRetryIdentity(t *testing.T) {
 	require.Len(t, results, 1, "peer messages must not create a human-turn fork")
 	assert.Equal(t, "rewind", results[0].Session.ID)
 	assert.Equal(t, 2, results[0].Session.UserMessageCount)
-	require.Len(t, results[0].Messages, 2)
-	assert.Equal(t, "try again", results[0].Messages[1].Content)
+	msgs := keptClaudeMessages(t, results[0].Messages, 8)
+	require.Len(t, msgs, 2)
+	assert.Equal(t, "try again", msgs[1].Content)
 }
 
 func TestClaudePeerRewindPreservesLegacyBranches(t *testing.T) {

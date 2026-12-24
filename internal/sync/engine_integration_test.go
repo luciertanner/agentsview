@@ -11267,7 +11267,16 @@ func TestSyncSmallGapRetry(t *testing.T) {
 	env.writeClaudeSession(t, "test-proj", "retry-uuid.jsonl", content)
 	runSyncAndAssert(t, env.engine, sync.SyncStats{TotalSessions: 1, Synced: 1, Skipped: 0})
 
-	assertSessionMessageCount(t, env.db, "retry-uuid", 4)
+	assertSessionMessageCount(t, env.db, "retry-uuid", 6)
+	msgs := fetchMessages(t, env.db, "retry-uuid")
+	require.Len(t, msgs, 6)
+	for _, m := range msgs[2:4] {
+		assert.True(t, m.IsSystem)
+		assert.Equal(t, parser.SourceSubtypeWithdrawn, m.SourceSubtype)
+	}
+	assertSessionState(t, env.db, "retry-uuid", func(sess *db.Session) {
+		assert.Equal(t, 2, sess.UserMessageCount)
+	})
 }
 
 func TestResyncAllReplacesMessageContent(t *testing.T) {
@@ -14949,7 +14958,7 @@ func TestIncrementalSync_ClaudeRewindOntoFilteredCarrierFullParses(
 		`{"type":"user","uuid":"u1","timestamp":"2024-01-01T10:00:00Z","message":{"content":"go"},"cwd":"/tmp"}`,
 		`{"type":"assistant","uuid":"a1","parentUuid":"u1","timestamp":"2024-01-01T10:00:01Z","message":{"id":"msg_1","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"}}]}}`,
 		`{"type":"user","uuid":"u2","parentUuid":"a1","timestamp":"2024-01-01T10:00:02Z","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"out"}]}}`,
-		`{"type":"assistant","uuid":"a2","parentUuid":"u2","timestamp":"2024-01-01T10:00:03Z","message":{"id":"msg_2","content":[{"type":"text","text":"first answer"}]}}`,
+		`{"type":"assistant","uuid":"a2","parentUuid":"u2","timestamp":"2024-01-01T10:00:03Z","message":{"id":"msg_2","model":"claude-sonnet-4-20250514","usage":{"input_tokens":11,"output_tokens":7},"content":[{"type":"text","text":"first answer"}]}}`,
 	)
 	path := env.writeClaudeSession(
 		t, "proj-rewind", "parent-rewind.jsonl", initial,
@@ -14961,7 +14970,7 @@ func TestIncrementalSync_ClaudeRewindOntoFilteredCarrierFullParses(
 	msgs := fetchMessages(t, env.db, "parent-rewind")
 	require.Len(t, msgs, 3, "carrier must not be stored")
 
-	appended := `{"type":"assistant","uuid":"a3","parentUuid":"u2","timestamp":"2024-01-01T10:01:00Z","message":{"id":"msg_3","content":[{"type":"text","text":"retry answer"}]}}`
+	appended := `{"type":"assistant","uuid":"a3","parentUuid":"u2","timestamp":"2024-01-01T10:01:00Z","message":{"id":"msg_3","model":"claude-sonnet-4-20250514","usage":{"input_tokens":15,"output_tokens":3},"content":[{"type":"text","text":"retry answer"}]}}`
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
 	require.NoError(t, err, "open for append")
 	_, writeErr := f.WriteString(appended + "\n")
@@ -14971,13 +14980,20 @@ func TestIncrementalSync_ClaudeRewindOntoFilteredCarrierFullParses(
 	env.engine.SyncPaths([]string{path})
 
 	msgs = fetchMessages(t, env.db, "parent-rewind")
-	var contents []string
-	for _, m := range msgs {
-		contents = append(contents, m.Content)
-	}
-	assert.NotContains(t, contents, "first answer",
-		"full parse follows the retry branch and drops the old answer")
-	assert.Contains(t, contents, "retry answer")
+	require.Len(t, msgs, 4)
+	assert.Equal(t, "first answer", msgs[2].Content)
+	assert.True(t, msgs[2].IsSystem)
+	assert.Equal(t, parser.SourceSubtypeWithdrawn, msgs[2].SourceSubtype)
+	assert.Equal(t, 7, msgs[2].OutputTokens)
+	assert.Equal(t, "retry answer", msgs[3].Content)
+	assert.False(t, msgs[3].IsSystem)
+	assert.Equal(t, 3, msgs[3].OutputTokens)
+
+	usage, err := env.db.GetSessionUsage(t.Context(), "parent-rewind", true)
+	require.NoError(t, err)
+	require.NotNil(t, usage)
+	assert.Equal(t, 10, usage.TotalOutputTokens)
+	assert.Equal(t, money.Money{Microdollars: 228}, usage.Cost)
 }
 
 // An attachment between a stored reply and the next prompt still
