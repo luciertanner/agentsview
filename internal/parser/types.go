@@ -1755,8 +1755,7 @@ type ParsedSession struct {
 	TerminationStatus TerminationStatus
 
 	// ClaudeLinearParse reports whether the Claude full parser fell
-	// back to linear processing for this session's file (multi-root or
-	// unresolvable-parent uuid DAG). Linearity is monotonic across
+	// back to linear processing for this session's file. Linearity is monotonic across
 	// appends, so the incremental parser skips fork detection for
 	// linear-bound sessions. Only set by the Claude parser; nil for
 	// all other agents.

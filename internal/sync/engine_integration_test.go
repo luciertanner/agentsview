@@ -14980,12 +14980,9 @@ func TestIncrementalSync_ClaudeRewindOntoFilteredCarrierFullParses(
 	assert.Contains(t, contents, "retry answer")
 }
 
-// A linear-bound session (chain routed through an attachment line, as
-// every real CLI transcript is) keeps appending incrementally across
-// chain breaks: the stored claude_linear_parse verdict tells the
-// incremental parser that the full parser ignores parent uuids for
-// this file.
-func TestIncrementalSync_ClaudeLinearBoundChainBreakStaysIncremental(
+// An attachment between a stored reply and the next prompt still
+// extends the same branch, so the append should preserve stored rows.
+func TestIncrementalSync_ClaudeAttachmentStaysIncremental(
 	t *testing.T,
 ) {
 	t.Parallel()
@@ -15009,9 +15006,6 @@ func TestIncrementalSync_ClaudeLinearBoundChainBreakStaysIncremental(
 		"parent-linear-bound",
 	).Scan(&assistantMessageID), "query message id before append")
 
-	// The appended chain routes through a fresh attachment whose
-	// parent lives in the stored region — a chain break for the
-	// incremental parser, invisible to the full parser.
 	appended := testjsonl.JoinJSONL(
 		`{"type":"attachment","uuid":"att-1","parentUuid":"a1","timestamp":"2024-01-01T10:01:00Z","attachment":{"type":"task_reminder"}}`,
 		`{"type":"user","uuid":"u2","parentUuid":"att-1","timestamp":"2024-01-01T10:01:01Z","message":{"content":"next"}}`,

@@ -343,11 +343,28 @@ func TestForkDetection_NestedFork(t *testing.T) {
 	assert.Equal(t, "nested-fork", fork.Session.ParentSessionID, "fork ParentSessionID")
 }
 
+func TestForkDetection_RewindThroughMetadata(t *testing.T) {
+	t.Parallel()
+	content := testjsonl.JoinJSONL(
+		`{"type":"user","uuid":"u","message":{"content":"start"}}`,
+		`{"type":"assistant","uuid":"a","parentUuid":"u","message":{"content":"reply"}}`,
+		`{"type":"attachment","uuid":"file","parentUuid":"a"}`,
+		`{"type":"system","subtype":"turn_duration","uuid":"time","parentUuid":"file"}`,
+		`{"type":"user","uuid":"old","parentUuid":"time","message":{"content":"discard"}}`,
+		`{"type":"user","uuid":"new","parentUuid":"time","message":{"content":"keep"}}`,
+		`{"type":"system","subtype":"compact_boundary","uuid":"boundary","parentUuid":null,"logicalParentUuid":"new"}`,
+		`{"type":"user","uuid":"next","parentUuid":"boundary","message":{"content":"continue"}}`,
+	)
+	result := parseTestContent(t, "rewind.jsonl", content, 1)[0]
+	require.Len(t, result.Messages, 4)
+	assertMessage(t, result.Messages[2], RoleUser, "keep")
+	assertMessage(t, result.Messages[3], RoleUser, "continue")
+	assert.Equal(t, 3, result.Session.UserMessageCount)
+}
+
 func TestForkDetection_MultipleRoots(t *testing.T) {
 	t.Parallel()
-	// Two entries with empty parentUuid = two roots.
-	// A well-formed DAG has exactly one root, so multiple roots
-	// should fall back to linear parsing, returning all messages.
+	// Rewinding the first prompt starts a new root.
 	content := testjsonl.NewSessionBuilder().
 		AddClaudeUserWithUUID("2024-01-01T10:00:00Z", "root one", "a", "").
 		AddClaudeAssistantWithUUID("2024-01-01T10:00:01Z", "reply one", "b", "a").
@@ -357,12 +374,10 @@ func TestForkDetection_MultipleRoots(t *testing.T) {
 
 	results := parseTestContent(t, "multi-root.jsonl", content, 1)
 
-	// All 4 messages must be present.
-	assertMessageCount(t, len(results[0].Messages), 4)
-	assertMessage(t, results[0].Messages[0], RoleUser, "root one")
-	assertMessage(t, results[0].Messages[1], RoleAssistant, "reply one")
-	assertMessage(t, results[0].Messages[2], RoleUser, "root two")
-	assertMessage(t, results[0].Messages[3], RoleAssistant, "reply two")
+	require.Len(t, results[0].Messages, 2)
+	assertMessage(t, results[0].Messages[0], RoleUser, "root two")
+	assertMessage(t, results[0].Messages[1], RoleAssistant, "reply two")
+	assert.Equal(t, "root two", results[0].Session.FirstMessage)
 }
 
 func TestForkDetection_DisconnectedParent(t *testing.T) {

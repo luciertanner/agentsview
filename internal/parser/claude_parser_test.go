@@ -2297,15 +2297,27 @@ func TestParseClaudeSessionFrom_RewindOntoFilteredEntryFallsBack(
 	assert.Contains(t, contents, "retry answer")
 }
 
-// The parser records its linearity verdict on the session: linear for
-// multi-root or unresolvable-parent files (every real CLI transcript
-// whose chain routes through attachment lines), DAG for resolvable
-// single-root files.
+func TestParseClaudeSessionFrom_MetadataParent(t *testing.T) {
+	t.Parallel()
+	path := createTestFile(t, "append.jsonl", testjsonl.JoinJSONL(
+		`{"type":"system","subtype":"stop_hook_summary","uuid":"hook","parentUuid":"tip"}`,
+		`{"type":"attachment","uuid":"file","parentUuid":"hook"}`,
+		`{"type":"user","uuid":"next","parentUuid":"file","message":{"content":"continue"}}`,
+	))
+	msgs, _, _, err := callParseClaudeSessionFrom(path, 0, 2, "tip")
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
+	assertMessage(t, msgs[0], RoleUser, "continue")
+
+	_, _, _, err = callParseClaudeSessionFrom(path, 0, 4, "discarded")
+	require.ErrorIs(t, err, ErrDAGDetected)
+}
+
 func TestParseClaudeSession_RecordsLinearParseVerdict(t *testing.T) {
 	t.Parallel()
 
 	linearFile := testjsonl.JoinJSONL(
-		`{"type":"attachment","uuid":"att-1","timestamp":"`+tsEarly+
+		`{"type":"attachment","uuid":"att-1","parentUuid":"att-1","timestamp":"`+tsEarly+
 			`","attachment":{"type":"task_reminder"}}`,
 		`{"type":"user","uuid":"u1","parentUuid":"att-1","timestamp":"`+
 			tsEarly+`","message":{"content":"hello"}}`,
@@ -2318,7 +2330,7 @@ func TestParseClaudeSession_RecordsLinearParseVerdict(t *testing.T) {
 	require.Len(t, results, 1)
 	require.NotNil(t, results[0].Session.ClaudeLinearParse)
 	assert.True(t, *results[0].Session.ClaudeLinearParse,
-		"attachment-parented chain must parse linearly")
+		"cyclic attachment chain must parse linearly")
 
 	dagFile := testjsonl.JoinJSONL(
 		`{"type":"user","uuid":"u1","timestamp":"`+tsEarly+

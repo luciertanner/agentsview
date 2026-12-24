@@ -169,7 +169,7 @@ func claudeParseFile(
 	defer f.Close()
 
 	// First pass: collect all valid lines with metadata.
-	attachmentParents := make(map[string]string)
+	metadataParents := make(claudeMetadataParents)
 	var launcherSessionID string
 	var lineageRecords [][]byte
 	var (
@@ -372,9 +372,7 @@ func claudeParseFile(
 		// wrote. Other attachment types (e.g. task_reminder) are
 		// intentionally dropped.
 		if entryType == "attachment" {
-			if uuid := gjson.GetBytes(lineBytes, "uuid").Str; uuid != "" {
-				attachmentParents[strings.Clone(uuid)] = strings.Clone(gjson.GetBytes(lineBytes, "parentUuid").Str)
-			}
+			metadataParents.add(string(lineBytes))
 			if qc, ok := extractQueuedCommand(ctx, string(lineBytes)); ok {
 				qc.prompt = strings.Clone(qc.prompt)
 				attachments = append(attachments, qc)
@@ -410,10 +408,8 @@ func claudeParseFile(
 		// Handle system records. /rename local commands update the
 		// display name; last rename wins (empty arg clears it).
 		if entryType == "system" {
+			metadataParents.add(string(lineBytes))
 			if gjson.GetBytes(lineBytes, "subtype").Str == "stop_hook_summary" {
-				if uuid := gjson.GetBytes(lineBytes, "uuid").Str; uuid != "" {
-					attachmentParents[strings.Clone(uuid)] = strings.Clone(gjson.GetBytes(lineBytes, "parentUuid").Str)
-				}
 				if hook, ok := extractClaudeHookAttachment(string(lineBytes), true); ok {
 					attachments = append(attachments, hook)
 				}
@@ -478,7 +474,7 @@ func claudeParseFile(
 		}
 
 		uuid := strings.Clone(gjson.Get(line, "uuid").Str)
-		parentUuid := strings.Clone(gjson.Get(line, "parentUuid").Str)
+		parentUuid := metadataParents.resolve(strings.Clone(gjson.Get(line, "parentUuid").Str))
 		if lineage != nil && parentUuid != "" {
 			if _, dropped := lineage.dropUUIDs[parentUuid]; dropped {
 				// The replay boundary entry references a dropped
@@ -624,18 +620,7 @@ func claudeParseFile(
 		for _, a := range attachments {
 			owner := 0
 			if a.hook != nil && owners != nil {
-				parent := a.sourceParentUUID
-				for range len(attachmentParents) + 1 {
-					if i, ok := owners[parent]; ok {
-						owner = i
-						break
-					}
-					var ok bool
-					parent, ok = attachmentParents[parent]
-					if !ok {
-						break
-					}
-				}
+				owner = owners[metadataParents.resolve(a.sourceParentUUID)]
 			}
 			if owner < 0 {
 				continue
@@ -1078,12 +1063,9 @@ type claudeIncrementalScan struct {
 	stored        claudeStoredIdentity
 	// storedLinearParse mirrors the session's persisted
 	// claude_linear_parse flag: whether the last full parse fell back
-	// to linear processing (multi-root or unresolvable-parent DAG).
-	// Linearity is monotonic — appends can only add roots or
-	// unresolvable references, never repair them — so true lets the
-	// incremental path skip fork detection: the full parser processes
-	// such files in line order regardless of parent uuids. nil
-	// (unknown, legacy rows) or false keeps strict fork detection.
+	// to linear processing.
+	// Appends cannot repair missing parents, so linear sessions
+	// can skip fork detection. Keep checking legacy rows with no verdict.
 	storedLinearParse *bool
 	// storedTailClaudeMessageID is the provider message id of the last
 	// stored assistant message for this session (empty when none), or
@@ -1118,11 +1100,12 @@ func claudeParseSessionFrom(
 	startOrdinal := scan.startOrdinal
 	stored := scan.stored
 	var (
-		entries      []dagEntry
-		savedOutputs = newBoundedClaudeSavedOutputs(scan.persistedSizes)
-		attachments  []claudeAttachment
-		subagentMap  = make(map[string]string)
-		lineIndex    = startOrdinal
+		entries         []dagEntry
+		metadataParents = make(claudeMetadataParents)
+		savedOutputs    = newBoundedClaudeSavedOutputs(scan.persistedSizes)
+		attachments     []claudeAttachment
+		subagentMap     = make(map[string]string)
+		lineIndex       = startOrdinal
 		// Track latest timestamp from all lines, including
 		// non-message events (progress, queue-operation) so
 		// callers can update ended_at even when no new
@@ -1176,6 +1159,7 @@ func claudeParseSessionFrom(
 				return
 			}
 			if entryType == "system" {
+				metadataParents.add(line)
 				if gjson.Get(line, "subtype").Str == "stop_hook_summary" {
 					if hook, ok := extractClaudeHookAttachment(line, true); ok {
 						attachments = append(attachments, hook)
@@ -1200,6 +1184,7 @@ func claudeParseSessionFrom(
 				return
 			}
 			if entryType == "attachment" {
+				metadataParents.add(line)
 				if qc, ok := extractQueuedCommand(ctx, line); ok {
 					attachments = append(attachments, qc)
 				} else if hook, ok := extractClaudeHookAttachment(line, false); ok {
@@ -1245,7 +1230,7 @@ func claudeParseSessionFrom(
 			ts := extractTimestamp(line)
 			entries = append(entries, dagEntry{
 				uuid:       strings.Clone(gjson.Get(line, "uuid").Str),
-				parentUuid: strings.Clone(gjson.Get(line, "parentUuid").Str),
+				parentUuid: metadataParents.resolve(strings.Clone(gjson.Get(line, "parentUuid").Str)),
 				entryType:  strings.Clone(entryType),
 				lineIndex:  lineIndex,
 				line:       line,
@@ -1335,15 +1320,6 @@ func claudeParseSessionFrom(
 		return nil, links, latestTS, consumed, nil
 	}
 
-	// Fork detection only matters when the full parser would actually
-	// walk the DAG. parseLinear-bound files — multi-root or with
-	// unresolvable parents, which is every real CLI transcript whose
-	// chain routes through attachment/system lines — are processed in
-	// line order by the full parser too, so a linear append is exactly
-	// equivalent and chain breaks are irrelevant there. For
-	// DAG-resolvable or unknown (legacy) sessions, any break falls
-	// back to the full parser, which re-decides and persists the flag.
-	//
 	// Linearity is monotonic under the transcript's causal write
 	// order: a line's parentUuid always references an already-written
 	// line, and appended lines carry fresh uuids, so an append can
@@ -1965,6 +1941,34 @@ func parseLinear(
 	return []ParseResult{{Session: sess, Messages: messages}}, nil
 }
 
+// Claude links messages through non-message records. Compaction starts
+// a new physical chain but keeps the conversation in logicalParentUuid.
+type claudeMetadataParents map[string]string
+
+func (parents claudeMetadataParents) add(line string) {
+	uuid := gjson.Get(line, "uuid").Str
+	if uuid == "" {
+		return
+	}
+	parent := gjson.Get(line, "parentUuid").Str
+	if gjson.Get(line, "subtype").Str == "compact_boundary" {
+		parent = gjson.Get(line, "logicalParentUuid").Str
+	}
+	parents[strings.Clone(uuid)] = strings.Clone(parent)
+}
+
+func (parents claudeMetadataParents) resolve(uuid string) string {
+	// Leave cycles unresolved so the parser falls back to file order.
+	for range len(parents) {
+		parent, ok := parents[uuid]
+		if !ok {
+			break
+		}
+		uuid = parent
+	}
+	return uuid
+}
+
 // parseDAG builds a parent->children adjacency map and walks the
 // tree to detect fork points. Large-gap forks produce separate
 // ParseResults; small-gap retries follow the latest branch.
@@ -1981,7 +1985,7 @@ func parseDAG(
 	// collect the set of all uuids for connectivity checks.
 	children := make(map[string][]int, len(entries))
 	uuidSet := make(map[string]struct{}, len(entries))
-	var roots []int
+	root := -1
 	for i, e := range entries {
 		if err := contextErrEvery(ctx, i); err != nil {
 			return nil, nil, err
@@ -1990,16 +1994,15 @@ func parseDAG(
 			uuidSet[e.uuid] = struct{}{}
 		}
 		if e.parentUuid == "" {
-			roots = append(roots, i)
+			root = i
 		} else {
 			children[e.parentUuid] = append(children[e.parentUuid], i)
 		}
 	}
 
-	// A well-formed DAG has exactly one root and all parentUuid
-	// references resolve to an existing entry's uuid. If not,
-	// fall back to linear parsing to avoid dropping messages.
-	if len(roots) != 1 {
+	// A rewind to the first prompt starts a new root. Follow the latest
+	// one, but preserve file order if the chain is incomplete.
+	if root < 0 {
 		results, err := parseLinear(
 			ctx, entries, sessionID, project, machine,
 			parentSessionID, fileInfo, subagentMap,
@@ -2062,7 +2065,7 @@ func parseDAG(
 			// Build counts once, only if this transcript has a fork.
 			if subtreeTurns == nil {
 				var err error
-				subtreeTurns, subtreeChannel, err = subtreeBranchWeightsContext(ctx, entries, children, roots[0])
+				subtreeTurns, subtreeChannel, err = subtreeBranchWeightsContext(ctx, entries, children, root)
 				if err != nil {
 					return nil, err
 				}
@@ -2100,7 +2103,7 @@ func parseDAG(
 		return path, ctx.Err()
 	}
 
-	mainPath, err := walkBranch(roots[0], sessionID)
+	mainPath, err := walkBranch(root, sessionID)
 	if err != nil {
 		return nil, nil, err
 	}
