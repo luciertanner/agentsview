@@ -315,6 +315,9 @@ projects = ["alpha", "beta"]
 CLI flags override config values. To list available project names, run
 [`agentsview project list`](/docs/commands/#agentsview-projects).
 
+If you change the filter and no local session passes it, for example because a
+name is misspelled, the push stops with an error and leaves the mirror as it is.
+
 #### Push batch size
 
 `clickhouse push` writes changed sessions in batches of 100. Each batch ends

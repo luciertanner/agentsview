@@ -507,6 +507,35 @@ func TestPushHonorsProjectScopeAndRemovesMovedSessions(t *testing.T) {
 	assert.Equal(t, 3, chtest.Count(t, conn, "sessions", ""))
 }
 
+func TestPushRefusesFilterThatMatchesNoSession(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	local, target := seedFixture(t)
+	_, err := newTestSync(t, local, target, storage.PusherOptions{}).Push(ctx, false, nil)
+	require.NoError(t, err)
+	conn := chtest.Open(t, target.URL, target.Database)
+
+	typo := newTestSync(t, local, target, storage.PusherOptions{Projects: []string{"NOPE"}})
+	_, err = typo.Push(ctx, false, nil)
+	require.ErrorContains(t, err, "no local session matches the project filter")
+	assert.ErrorAs(t, err, new(storage.PushNotStartedError))
+	assert.Equal(t, 3, chtest.Count(t, conn, "sessions", ""), "the mirror keeps its sessions")
+
+	res, err := newTestSync(t, local, target, storage.PusherOptions{}).Push(ctx, false, nil)
+	require.NoError(t, err)
+	assert.False(t, res.Full, "the refused push left no scope behind")
+
+	// A filter in use still removes the last session that leaves it.
+	beta := newTestSync(t, local, target, storage.PusherOptions{Projects: []string{"beta"}})
+	_, err = beta.Push(ctx, false, nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, chtest.Count(t, conn, "sessions", ""))
+	require.NoError(t, local.DeleteSession(ctx, fixtureBetaID))
+	_, err = beta.Push(ctx, false, nil)
+	require.NoError(t, err)
+	assert.Zero(t, chtest.Count(t, conn, "sessions", ""))
+}
+
 func TestPushRefreshesCurationWithoutContentChange(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
