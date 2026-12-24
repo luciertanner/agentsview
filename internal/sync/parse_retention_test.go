@@ -1285,18 +1285,13 @@ func TestParseRetentionKeepsDaemonScavengeForLargeNonMembers(t *testing.T) {
 	// clear the daemon scavenge threshold. A member's share may now fall below
 	// it, which is coherent with the smaller parse, but a genuinely large
 	// non-member source must still mark a scavenge.
-	engine, files, dbPath := newSQLiteContainerMemberFixture(t, 64<<20, 64)
+	engine, files, _ := newSQLiteContainerMemberFixture(t, 64<<20, 64)
 
 	memberBytes := engine.parseRetentionSourceBytes(files[0])
 	assert.Less(t, memberBytes, parseRetentionScavengeThreshold,
 		"a member share below the threshold is what narrows daemon scavenging")
 
-	plainPath := filepath.Join(filepath.Dir(dbPath), "large.jsonl")
-	handle, err := os.Create(plainPath)
-	require.NoError(t, err)
-	require.NoError(t, handle.Truncate(64<<20))
-	require.NoError(t, handle.Close())
-	plain := parser.DiscoveredFile{Path: plainPath, Agent: parser.AgentClaude}
+	plain := parser.DiscoveredFile{Agent: parser.AgentClaude, SourceSize: parseRetentionScavengeThreshold}
 
 	daemon := newParseRetentionBudget(defaultParseRetentionBytes)
 	daemon.scavenge = func() {}
@@ -1313,17 +1308,17 @@ func TestParseRetentionKeepsWholeFileSourceExclusive(t *testing.T) {
 	plainPath := filepath.Join(filepath.Dir(dbPath), "whole.jsonl")
 	handle, err := os.Create(plainPath)
 	require.NoError(t, err)
-	require.NoError(t, handle.Truncate(67108864))
+	require.NoError(t, handle.Truncate(64<<10))
 	require.NoError(t, handle.Close())
 	plain := parser.DiscoveredFile{Path: plainPath, Agent: parser.AgentClaude}
 
 	sourceBytes := engine.parseRetentionSourceBytes(plain)
-	assert.Equal(t, int64(67108864), sourceBytes,
+	assert.Equal(t, int64(64<<10), sourceBytes,
 		"a plain source must keep its whole-file size")
 
 	synctest.Test(t, func(t *testing.T) {
-		budget := newBulkParseRetentionBudget(defaultBulkParseRetentionBytes)
-		assert.Equal(t, defaultBulkParseRetentionBytes, budget.weight(sourceBytes))
+		budget := newBulkParseRetentionBudget(256 << 10)
+		assert.Equal(t, budget.capacity, budget.weight(sourceBytes))
 
 		first, acquireErr := budget.acquire(t.Context(), sourceBytes)
 		require.NoError(t, acquireErr)
@@ -1343,10 +1338,10 @@ func TestParseRetentionIgnoresNonFamilyVirtualPath(t *testing.T) {
 	otherPath := filepath.Join(filepath.Dir(dbPath), "other.db")
 	handle, err := os.Create(otherPath)
 	require.NoError(t, err)
-	require.NoError(t, handle.Truncate(67108864))
+	require.NoError(t, handle.Truncate(64<<10))
 	require.NoError(t, handle.Close())
 
-	assert.Equal(t, int64(67108864), engine.parseRetentionSourceBytes(
+	assert.Equal(t, int64(64<<10), engine.parseRetentionSourceBytes(
 		parser.DiscoveredFile{
 			Path:  parser.VirtualSourcePath(otherPath, "ses-1"),
 			Agent: parser.AgentMiMoCode,
@@ -1360,10 +1355,10 @@ func TestParseRetentionKeepsCodexSourceBytesForStagingThreshold(t *testing.T) {
 	codexPath := filepath.Join(filepath.Dir(dbPath), "rollout.jsonl")
 	handle, err := os.Create(codexPath)
 	require.NoError(t, err)
-	require.NoError(t, handle.Truncate(67108864))
+	require.NoError(t, handle.Truncate(64<<10))
 	require.NoError(t, handle.Close())
 
-	assert.Equal(t, int64(67108864), engine.parseRetentionSourceBytes(
+	assert.Equal(t, int64(64<<10), engine.parseRetentionSourceBytes(
 		parser.DiscoveredFile{Path: codexPath, Agent: parser.AgentCodex}),
 		"the Codex staging threshold input must keep the whole-file size")
 }
@@ -1424,13 +1419,13 @@ func TestProcessProviderFileUsesResolvedSourceAfterStaleMetadataDiscard(t *testi
 	dbPath := filepath.Join(t.TempDir(), "mimocode.db")
 	handle, err := os.Create(dbPath)
 	require.NoError(t, err)
-	require.NoError(t, handle.Truncate(64<<20))
+	require.NoError(t, handle.Truncate(32<<10))
 	require.NoError(t, handle.Close())
 
 	shadowPath := filepath.Join(t.TempDir(), "session.json")
 	handle, err = os.Create(shadowPath)
 	require.NoError(t, err)
-	require.NoError(t, handle.Truncate(64<<20))
+	require.NoError(t, handle.Truncate(64<<10))
 	require.NoError(t, handle.Close())
 
 	virtualPath := parser.VirtualSourcePath(dbPath, "session")
@@ -1505,7 +1500,7 @@ func TestProcessProviderFileUsesResolvedSourceAfterStaleMetadataDiscard(t *testi
 	job, ok := <-results
 	require.True(t, ok)
 	require.NoError(t, job.err)
-	assert.Equal(t, int64(64<<20), job.sourceBytes,
+	assert.Equal(t, int64(64<<10), job.sourceBytes,
 		"a source resolved after stale metadata discard must size from the resolved path")
 	assert.Equal(t, shadowPath, job.containerResultPath(),
 		"container completion must use the resolved source path")
@@ -1525,7 +1520,7 @@ func TestRehydrateStorageShadowRemovesSQLiteMembership(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(shadowPath), 0o755))
 	handle, err := os.Create(shadowPath)
 	require.NoError(t, err)
-	require.NoError(t, handle.Truncate(64<<20))
+	require.NoError(t, handle.Truncate(64<<10))
 	require.NoError(t, handle.Close())
 
 	provider := &reconciliationSourceStateTestProvider{
@@ -1549,7 +1544,7 @@ func TestRehydrateStorageShadowRemovesSQLiteMembership(t *testing.T) {
 	require.Len(t, rehydrated, 1)
 	assert.Equal(t, 63, engine.sqliteContainerDiscoveredMembers(files[0]),
 		"a storage-promoted candidate must leave the remaining SQLite member count")
-	assert.Equal(t, int64(64<<20), engine.parseRetentionSourceBytes(rehydrated[0]),
+	assert.Equal(t, int64(64<<10), engine.parseRetentionSourceBytes(rehydrated[0]),
 		"a storage-promoted candidate must keep its resolved file size")
 }
 
@@ -1558,14 +1553,14 @@ func TestParseRetentionFallsBackToContainerSizeWithoutPass(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "mimocode.db")
 	handle, err := os.Create(dbPath)
 	require.NoError(t, err)
-	require.NoError(t, handle.Truncate(67108864))
+	require.NoError(t, handle.Truncate(64<<10))
 	require.NoError(t, handle.Close())
 
 	engine := NewEngine(t.Context(), openTestDB(t), EngineConfig{Machine: "local"})
 	t.Cleanup(engine.Close)
 	require.Nil(t, engine.containerPass)
 
-	assert.Equal(t, int64(67108864), engine.parseRetentionSourceBytes(
+	assert.Equal(t, int64(64<<10), engine.parseRetentionSourceBytes(
 		parser.DiscoveredFile{
 			Path:  parser.VirtualSourcePath(dbPath, "ses-001"),
 			Agent: parser.AgentMiMoCode,
