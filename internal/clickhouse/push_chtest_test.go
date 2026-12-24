@@ -516,8 +516,10 @@ func TestPushRefusesFilterThatMatchesNoSession(t *testing.T) {
 	conn := chtest.Open(t, target.URL, target.Database)
 
 	typo := newTestSync(t, local, target, storage.PusherOptions{Projects: []string{"NOPE"}})
-	_, err = typo.Push(ctx, false, nil)
-	require.ErrorContains(t, err, "no local session matches the project filter")
+	for _, full := range []bool{false, true} {
+		_, err = typo.Push(ctx, full, nil)
+		require.ErrorContains(t, err, "no local session matches the project filter")
+	}
 	assert.ErrorAs(t, err, new(storage.PushNotStartedError))
 	assert.Equal(t, 3, chtest.Count(t, conn, "sessions", ""), "the mirror keeps its sessions")
 

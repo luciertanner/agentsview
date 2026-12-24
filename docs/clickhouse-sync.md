@@ -316,7 +316,9 @@ CLI flags override config values. To list available project names, run
 [`agentsview project list`](/docs/commands/#agentsview-projects).
 
 If you change the filter and no local session passes it, for example because a
-name is misspelled, the push stops with an error and leaves the mirror as it is.
+name is misspelled, the push stops with an error and the mirror keeps its
+sessions. An archive without any sessions has no names to check, so its push
+still goes ahead.
 
 #### Push batch size
 

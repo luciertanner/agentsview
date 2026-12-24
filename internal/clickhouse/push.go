@@ -155,7 +155,7 @@ func (s *Sync) pushWithOptions(
 	if err := CheckDataVersionCompat(ctx, conn); err != nil {
 		return result, err
 	}
-	if err := s.checkNewScope(ctx, storedScope); err != nil {
+	if err := s.checkNewScope(ctx, storedScope, meta[s.archiveKey(fullPushRunKeyBase)]); err != nil {
 		return result, err
 	}
 	full, reason := s.decideFull(opts, storedCutoff, storedScope)
@@ -591,26 +591,28 @@ func (s *Sync) decideFull(opts storage.PushOptions, storedCutoff, storedScope st
 // checkNewScope refuses a project filter that no local session passes, such as
 // one with a misspelled name, because the full push it starts would remove
 // every session of this archive from the mirror. A filter the mirror already
-// has stays allowed, so a push still removes the last session that left it. An
-// archive without sessions cannot tell whether a name is wrong.
-func (s *Sync) checkNewScope(ctx context.Context, storedScope string) error {
+// has stays allowed, so a push still removes the last session that left it. So
+// does the filter of an unfinished full push, which has begun to change the
+// mirror. An archive without sessions cannot tell whether a name is wrong.
+func (s *Sync) checkNewScope(ctx context.Context, storedScope, storedRun string) error {
 	if !s.isFiltered() || storedScope == s.scopeString() {
 		return nil
 	}
-	labels, err := s.local.GetActiveProjectLabels(ctx)
-	if err != nil {
-		return err
+	if run, err := parseFullPushRun(storedRun); err == nil && run.Scope == s.scopeString() {
+		return nil
 	}
-	if len(labels) == 0 || slices.ContainsFunc(labels, func(project string) bool {
-		return db.ProjectMatchesPushScope(project, s.projects, s.excludeProjects)
-	}) {
+	sessions, err := s.local.ListSessionsForMirrorWindow(ctx, "", nil, nil)
+	if err != nil {
+		return fmt.Errorf("listing sessions for the clickhouse project filter: %w", err)
+	}
+	if inScope, _ := s.partitionPushScope(sessions); len(sessions) == 0 || len(inScope) > 0 {
 		return nil
 	}
 	filter, names := "projects", s.projects
 	if len(names) == 0 {
 		filter, names = "exclude_projects", s.excludeProjects
 	}
-	return fmt.Errorf("no local session matches the project filter (%s = %q), so nothing was pushed or removed; "+
+	return fmt.Errorf("no local session matches the project filter (%s = %q), so no session was pushed or removed; "+
 		"run `agentsview project list` to see the project names", filter, names)
 }
 

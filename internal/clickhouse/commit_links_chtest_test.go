@@ -71,8 +71,11 @@ func TestClickHouseCommitLinkParity(t *testing.T) {
 	gotLookup, err := store.CommitSessionLinks(t.Context(), []string{"abc1234567890123456789012345678901234567"}, "")
 	require.NoError(t, err)
 	assert.Equal(t, wantLookup, gotLookup)
-	dbtest.SeedSession(t, local, "other-live", "other")
 	syncer.projects = []string{"other"}
+	_, err = syncer.Push(t.Context(), true, nil)
+	require.ErrorContains(t, err, "no local session matches the project filter")
+	dbtest.AssertRetainedCommitLink(t, store, true)
+	dbtest.SeedSession(t, local, "other-live", "other")
 	_, err = syncer.Push(t.Context(), true, nil)
 	require.NoError(t, err)
 	var count int
