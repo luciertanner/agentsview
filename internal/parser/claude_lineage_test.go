@@ -1298,7 +1298,9 @@ func locatedUserLine(line, cwd, branch string) string {
 func ownLines(results []ParseResult) []string {
 	var own []string
 	for _, m := range results[0].Messages {
-		own = append(own, m.Content)
+		if m.SourceSubtype != SourceSubtypeWithdrawn {
+			own = append(own, m.Content)
+		}
 	}
 	return own
 }

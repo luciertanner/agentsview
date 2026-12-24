@@ -694,3 +694,29 @@ func TestClaudeIncrementalParallelResult(t *testing.T) {
 	_, _, _, err := callParseClaudeSessionFrom(path, 0, 3, "r1")
 	require.ErrorIs(t, err, ErrDAGDetected)
 }
+
+func TestClaudeCompactCommandBeforeSummary(t *testing.T) {
+	t.Parallel()
+	content := testjsonl.JoinJSONL(
+		`{"type":"user","uuid":"u","message":{"content":"start"}}`,
+		`{"type":"user","uuid":"cmd","parentUuid":"u","message":{"content":"<command-name>/compact</command-name>"}}`,
+		`{"type":"system","subtype":"compact_boundary","uuid":"cb","parentUuid":null,"logicalParentUuid":"u"}`,
+		`{"type":"user","uuid":"summary","parentUuid":"cb","isCompactSummary":true,"message":{"content":"summary"}}`,
+	)
+	result := parseTestContent(t, "compact.jsonl", content, 1)[0]
+	assert.Len(t, keptClaudeMessages(t, result.Messages, 0), 3)
+	assert.Equal(t, 2, result.Session.UserMessageCount)
+}
+
+func TestClaudeParallelTaskNotifications(t *testing.T) {
+	t.Parallel()
+	content := testjsonl.JoinJSONL(
+		`{"type":"user","uuid":"u","message":{"content":"start"}}`,
+		`{"type":"user","uuid":"n1","parentUuid":"u","message":{"content":"<task-notification>first</task-notification>"}}`,
+		`{"type":"assistant","uuid":"a1","parentUuid":"n1","message":{"content":"first reply"}}`,
+		`{"type":"user","uuid":"n2","parentUuid":"u","message":{"content":"<task-notification>second</task-notification>"}}`,
+		`{"type":"assistant","uuid":"a2","parentUuid":"n2","message":{"content":"second reply"}}`,
+	)
+	result := parseTestContent(t, "notifications.jsonl", content, 1)[0]
+	assert.Len(t, keptClaudeMessages(t, result.Messages, 0), 5)
+}

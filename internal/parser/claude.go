@@ -1668,7 +1668,8 @@ func hasDAGFork(entries []dagEntry, lastEntryUUID string) bool {
 		if e.uuid == "" {
 			continue // non-UUID entries are always linear
 		}
-		if lastUUID != "" && e.parentUuid != lastUUID {
+		if lastUUID != "" &&
+			e.parentUuid != lastUUID {
 			return true
 		}
 		lastUUID = e.uuid
@@ -2124,11 +2125,19 @@ func parseDAG(
 					return nil, err
 				}
 			}
-			// Tool results without follow-up prompts belong to the same
-			// turn. Keep them alongside the path that continues the chat.
+			// Parallel results and notifications can share a parent.
+			// A compaction summary also links around the typed command.
 			var candidates []int
-			for _, kid := range kids {
-				if subtreeTurns[kid] > 0 || !gjson.Get(entries[kid].line, `message.content.#(type=="tool_result")`).Exists() {
+			for i, kid := range kids {
+				line := entries[kid].line
+				content := gjson.Get(line, "message.content")
+				sideTurn := subtreeTurns[kid] == 0 && (content.Get(`#(type=="tool_result")`).Exists() ||
+					classifyClaudeSystemMessage(content.Str) == "task_notification")
+				if i+1 < len(kids) && gjson.Get(entries[kids[i+1]].line, "isCompactSummary").Bool() {
+					command, ok := extractCommandText(content.Str)
+					sideTurn = sideTurn || ok && (command == "/compact" || strings.HasPrefix(command, "/compact "))
+				}
+				if !sideTurn {
 					candidates = append(candidates, kid)
 					continue
 				}
