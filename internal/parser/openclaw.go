@@ -237,6 +237,7 @@ func (b *openClawRecordBuilder) finish(
 	sess := &ParsedSession{
 		ID:                            "openclaw:" + agentID + ":" + sessionID,
 		Project:                       project,
+		Cwd:                           b.cwd,
 		Machine:                       machine,
 		Agent:                         AgentOpenClaw,
 		FirstMessage:                  firstMsg,

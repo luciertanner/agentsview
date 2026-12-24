@@ -17,7 +17,7 @@ import (
 
 func TestSessionCwdFilterAndUpgrade(t *testing.T) {
 	t.Parallel()
-	for _, agent := range []parser.AgentType{parser.AgentAider, parser.AgentCopilot, parser.AgentGemini} {
+	for _, agent := range []parser.AgentType{parser.AgentAider, parser.AgentCopilot, parser.AgentGemini, parser.AgentOpenClaw, parser.AgentQClaw} {
 		t.Run(string(agent), func(t *testing.T) {
 			t.Parallel()
 			testSessionCwd(t, agent)
@@ -42,6 +42,11 @@ func testSessionCwd(t *testing.T, agent parser.AgentType) {
 			path = filepath.Join(root, "session-state", name+".jsonl")
 			body = fmt.Sprintf(`{"type":"session.start","data":{"sessionId":%q,"context":{"cwd":%q}}}
 {"type":"user.message","data":{"content":"hello"}}
+`, name, cwd)
+		case parser.AgentOpenClaw, parser.AgentQClaw:
+			path = filepath.Join(root, "main", "sessions", name+".jsonl")
+			body = fmt.Sprintf(`{"type":"session","version":3,"id":%q,"timestamp":"2026-02-25T10:00:00Z","cwd":%q}
+{"type":"message","id":"m1","timestamp":"2026-02-25T10:00:01Z","message":{"role":"user","content":"hello"}}
 `, name, cwd)
 		case parser.AgentGemini:
 			projects[cwd] = name

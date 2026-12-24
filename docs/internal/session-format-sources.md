@@ -5116,6 +5116,7 @@ schemas keep their existing ordering behavior.
   Structured text blocks retain literal markers separately from reasoning and
   tool calls.
 - **Format:** Per-agent session JSONL managed by the OpenClaw session store.
+- **Working directory:** `cwd` on the `session` header.
 - **Evidence:** `source`.
 - **Upstream:** Clone `https://github.com/openclaw/openclaw.git` at
   `40d31f34813c2a01284b097c0d0d785fbb173400`; see
@@ -5201,6 +5202,7 @@ schemas keep their existing ordering behavior.
   tool calls.
 - **Format:** OpenClaw-compatible agent session JSONL with QClaw-specific root
   discovery.
+- **Working directory:** `cwd` on the `session` header.
 - **Evidence:** `no-public-source`.
 - **Upstream:** QClaw's product pages and public repository search were checked
   2026-07-19. Tencent's first-party

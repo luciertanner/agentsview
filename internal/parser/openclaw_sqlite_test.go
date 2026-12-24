@@ -1293,6 +1293,7 @@ func TestOpenClawSQLiteDecoderParity(t *testing.T) {
 	sqliteResult := sqliteOutcome.Results[0].Result
 	assert.Equal(t, jsonResult.Session.ID, sqliteResult.Session.ID)
 	assert.Equal(t, jsonResult.Session.Project, sqliteResult.Session.Project)
+	assert.Equal(t, "/workspace/project-a", sqliteResult.Session.Cwd)
 	assert.Equal(t, jsonResult.Session.FirstMessage, sqliteResult.Session.FirstMessage)
 	assert.Equal(t, jsonResult.Session.StartedAt, sqliteResult.Session.StartedAt)
 	assert.Equal(t, jsonResult.Session.EndedAt, sqliteResult.Session.EndedAt)

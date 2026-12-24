@@ -84,6 +84,7 @@ func TestParseQClawSession_Basic(t *testing.T) {
 
 	assert.Equal(t, "qclaw:main:abc-123", sess.ID, "expected ID qclaw:main:abc-123, got %s")
 	assert.Equal(t, AgentQClaw, sess.Agent, "expected agent qclaw, got %s")
+	assert.Equal(t, "/home/user/project", sess.Cwd)
 	assert.Equal(t, "test-machine", sess.Machine, "expected machine test-machine, got %s")
 	assert.Equal(t, "project", sess.Project, "expected project 'project', got %s")
 	assert.Equal(t, "Hello, how are you?", sess.FirstMessage, "expected first message 'Hello, how are you?', got %s")

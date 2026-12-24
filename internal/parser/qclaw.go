@@ -214,6 +214,7 @@ func (p *qClawProvider) parseSession(
 		MalformedLines:   lr.SkippedLines(),
 		ID:               fullID,
 		Project:          project,
+		Cwd:              cwd,
 		Machine:          machine,
 		Agent:            AgentQClaw,
 		FirstMessage:     firstMsg,
