@@ -494,7 +494,7 @@ multi-agent workflows easier to navigate without leaving the session list.
 
 ### Forks and subagent sessions
 
-When you rewind a Gemini CLI, Qwen Code, or Codex session to an earlier point, AgentsView hides the turns you took back. They no longer appear in the conversation or in the app's search, and the session's preview and prompt count reflect only the turns you kept. Usage and cost still include the replies you took back, because the model had already produced them. Pins and notes stay on hidden messages, but sending the same prompt again can cause a pin and its note to be lost.
+When you rewind a Claude Code, Gemini CLI, Qwen Code, or Codex session to an earlier point, AgentsView hides the turns you took back. The exception is a Claude Code rewind that takes back more than three of your prompts, which splits off a separate session and keeps both versions visible. They no longer appear in the conversation or in the app's search, and the session's preview and prompt count reflect only the turns you kept. Usage and cost still include the replies you took back, because the model had already produced them. Pins and notes stay on hidden messages, but sending the same prompt again can cause a pin and its note to be lost.
 
 AgentsView keeps tool calls and results in the archive with their hidden turns. Search, including `agentsview session search`, leaves them out. HTML export, gist publishing, and Markdown export leave them out too.
 
