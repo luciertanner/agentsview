@@ -53,6 +53,7 @@ func TestCheckNewScope(t *testing.T) {
 		{name: "empty archive", local: empty, projects: []string{"NOPE"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			s := &Sync{local: tt.local, projects: tt.projects, excludeProjects: tt.exclude}
 			var storedRun string
 			if tt.storedRun != (fullPushRun{}) {
