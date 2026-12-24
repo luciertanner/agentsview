@@ -3289,7 +3289,7 @@ func pathWithinDir(path, dir string) bool {
 		rel != ".."
 }
 
-// subtreeBranchWeightsContext preserves historical branch selection weights.
+// subtreeBranchWeightsContext counts the longest path, excluding sibling retries.
 // Non-meta peer records can contribute weight without counting as human turns.
 // Meta channel records are counted separately to preserve stored retry ownership.
 func subtreeBranchWeightsContext(
@@ -3298,8 +3298,7 @@ func subtreeBranchWeightsContext(
 	children map[string][]int,
 	root int,
 ) ([]int, []int, error) {
-	turns := make([]int, len(entries))
-	channel := make([]int, len(entries))
+	turns, channel := make([]int, len(entries)), make([]int, len(entries))
 	next := make([]int, len(entries))
 	stack := []int{root}
 	for visited := 0; len(stack) > 0; visited++ {
@@ -3314,8 +3313,9 @@ func subtreeBranchWeightsContext(
 				stack = append(stack, kid)
 				continue
 			}
-			turns[current] += turns[kid]
-			channel[current] += channel[kid]
+			if turns[kid] >= turns[current] {
+				turns[current], channel[current] = turns[kid], channel[kid]
+			}
 			next[current]++
 			continue
 		}

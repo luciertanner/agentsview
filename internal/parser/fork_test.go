@@ -670,6 +670,23 @@ func TestClaudeUnlinkedHistory(t *testing.T) {
 	}
 }
 
+func TestClaudeNestedShortRewinds(t *testing.T) {
+	t.Parallel()
+	content := testjsonl.JoinJSONL(
+		`{"type":"user","uuid":"a","parentUuid":null,"message":{"content":"start"}}`,
+		`{"type":"user","uuid":"b","parentUuid":"a","message":{"content":"next"}}`,
+		`{"type":"user","uuid":"c","parentUuid":"b","message":{"content":"draft"}}`,
+		`{"type":"user","uuid":"d","parentUuid":"b","message":{"content":"revision"}}`,
+		`{"type":"user","uuid":"e","parentUuid":"b","message":{"content":"final"}}`,
+		`{"type":"user","uuid":"f","parentUuid":"a","message":{"content":"retry"}}`,
+	)
+	results := parseTestContent(t, "nested.jsonl", content, 1)
+	assert.Equal(t, 2, results[0].Session.UserMessageCount)
+	kept := keptClaudeMessages(t, results[0].Messages, 4)
+	require.Len(t, kept, 2)
+	assert.Equal(t, "retry", kept[1].Content)
+}
+
 func TestClaudeLongRootRewind(t *testing.T) {
 	t.Parallel()
 	content := testjsonl.JoinJSONL(
