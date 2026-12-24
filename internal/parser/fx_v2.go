@@ -300,6 +300,10 @@ func parseFxV2Session(ctx context.Context, path, machine string) (*ParsedSession
 }
 
 func fxV2SourceSize(ctx context.Context, path string, size int64) (int64, error) {
+	return fxV2SourceSizeWithLimit(ctx, path, size, maxPersistedToolResultSize)
+}
+
+func fxV2SourceSizeWithLimit(ctx context.Context, path string, size, resultLimit int64) (int64, error) {
 	dir := filepath.Join(filepath.Dir(path), "blobs")
 	var mapHash string
 	var inlineResults, blobResults, directSize int64
@@ -320,13 +324,13 @@ func fxV2SourceSize(ctx context.Context, path string, size int64) (int64, error)
 		}
 		if frame.Kind == "item" && frame.Type == "tool_result" {
 			inlineResults++
-			directSize += fxV2BlobSize(dir, fxV2ArtifactHash(gjson.GetBytes(frame.Data, "artifact_ref").Str, nil), maxPersistedToolResultSize)
+			directSize += fxV2BlobSize(dir, fxV2ArtifactHash(gjson.GetBytes(frame.Data, "artifact_ref").Str, nil), resultLimit)
 		}
 	})
 	if err != nil {
 		return 0, err
 	}
-	size += fxV2BlobSize(dir, mapHash, maxPersistedToolResultSize)
+	size += fxV2BlobSize(dir, mapHash, resultLimit)
 	if vibeUnifiedSHA256.MatchString(mapHash) {
 		blobResults += inlineResults
 	} else {
@@ -334,7 +338,7 @@ func fxV2SourceSize(ctx context.Context, path string, size int64) (int64, error)
 	}
 	if blobResults > 0 {
 		// An unread message blob or moved-file map can point at any artifact.
-		largest, err := fxV2LargestBlob(ctx, dir)
+		largest, err := fxV2LargestBlob(ctx, dir, resultLimit)
 		if err != nil {
 			return 0, err
 		}
@@ -343,7 +347,7 @@ func fxV2SourceSize(ctx context.Context, path string, size int64) (int64, error)
 	return size, err
 }
 
-func fxV2LargestBlob(ctx context.Context, dir string) (int64, error) {
+func fxV2LargestBlob(ctx context.Context, dir string, resultLimit int64) (int64, error) {
 	f, err := os.Open(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
@@ -360,7 +364,7 @@ func fxV2LargestBlob(ctx context.Context, dir string) (int64, error) {
 		entries, err := f.ReadDir(128)
 		for _, entry := range entries {
 			if vibeUnifiedSHA256.MatchString(entry.Name()) {
-				largest = max(largest, fxV2BlobSize(dir, entry.Name(), maxPersistedToolResultSize))
+				largest = max(largest, fxV2BlobSize(dir, entry.Name(), resultLimit))
 			}
 		}
 		if errors.Is(err, io.EOF) {

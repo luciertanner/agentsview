@@ -34,10 +34,10 @@ func TestMaterializeSourceErrorGuidance(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(name), 0o700))
 	file, err := os.Create(name)
 	require.NoError(t, err)
-	require.NoError(t, file.Truncate(maxSourceBytes+1))
+	require.NoError(t, file.Truncate(65))
 	require.NoError(t, file.Close())
 	session.FilePath = &name
-	_, err = Materialize(t.Context(), cfg, session, cwd)
+	_, err = materializeWithLocalLimit(t.Context(), cfg, nil, session, cwd, 64)
 	require.ErrorIs(t, err, errSourceSize)
 	assert.Contains(t, err.Error(), "reading native transcript")
 	assert.NotContains(t, err.Error(), "native resume requires the original transcript")

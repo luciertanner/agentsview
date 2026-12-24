@@ -1616,9 +1616,11 @@ func TestUsageCursorFactsResumeAndReplaceClaimedConversation(t *testing.T) {
 	assert.Equal(t, 2, usageCacheCount(t, cache, "cursor_usage_facts"))
 }
 
+const testCursorBatchSize = 2
+
 func usageCursorBatchFailureFixture(t *testing.T, database *DB) (usageQuerySnapshot, *usageCache) {
 	t.Helper()
-	const batchSize = usageCursorCopyBatchSize
+	const batchSize = testCursorBatchSize
 	events := make([]CursorUsageEvent, 0, batchSize+1)
 	for index := range batchSize + 1 {
 		events = append(events, CursorUsageEvent{
@@ -1632,6 +1634,7 @@ func usageCursorBatchFailureFixture(t *testing.T, database *DB) (usageQuerySnaps
 	require.NoError(t, err)
 	cache, err := database.usageCache.Generation(t.Context(), snapshot.DatabaseID)
 	require.NoError(t, err)
+	cache.fill.cursorBatchSize = batchSize
 	_, err = cache.db.ExecContext(t.Context(), fmt.Sprintf(`
 		CREATE TRIGGER reject_late_cursor_fact
 		BEFORE INSERT ON cursor_usage_facts
@@ -1648,7 +1651,7 @@ func TestUsageCursorFactsRetainBoundedBatchProgress(t *testing.T) {
 	t.Parallel()
 	database := testDB(t)
 	snapshot, cache := usageCursorBatchFailureFixture(t, database)
-	const batchSize = usageCursorCopyBatchSize
+	const batchSize = testCursorBatchSize
 
 	_, err := cache.fill.Ensure(t.Context(), nil, snapshot.CursorHighWater)
 	require.Error(t, err)

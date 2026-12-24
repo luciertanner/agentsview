@@ -82,6 +82,10 @@ func Materialize(ctx context.Context, cfg config.Config, args ...any) (Result, e
 // MaterializeWithDB also recognizes sessions imported from an attached raw
 // archive and reconstructs their selected transcript snapshot before install.
 func MaterializeWithDB(ctx context.Context, cfg config.Config, database *db.DB, session *db.Session, cwd string) (Result, error) {
+	return materializeWithLocalLimit(ctx, cfg, database, session, cwd, maxSourceBytes)
+}
+
+func materializeWithLocalLimit(ctx context.Context, cfg config.Config, database *db.DB, session *db.Session, cwd string, localLimit int64) (Result, error) {
 	if session == nil || (session.Agent != "claude" && session.Agent != "pi" && session.Agent != "codex") {
 		return Result{}, errors.New("only Claude, Pi and Codex sessions can currently be installed")
 	}
@@ -148,7 +152,7 @@ func MaterializeWithDB(ctx context.Context, cfg config.Config, database *db.DB, 
 		}
 		files, err = readMirrorSource(ctx, remotesync.MirrorDir(cfg.DataDir, host), remotePath, id)
 	} else if !fromArchive {
-		files, source, err = readConfiguredLocal(ctx, cfg, session, source, id)
+		files, source, err = readConfiguredLocal(ctx, cfg, session, source, id, localLimit)
 		if errors.Is(err, errSourceUnavailable) {
 			if found, err := archivesource.HasRetainedSession(ctx, cfg, database, session, "claude", id); err != nil {
 				return Result{}, sourceReadError(err)
@@ -343,14 +347,14 @@ func findLocalSource(ctx context.Context, cfg config.Config, session *db.Session
 	return name, boundary, nil
 }
 
-func readConfiguredLocal(ctx context.Context, cfg config.Config, session *db.Session, stored, id string) ([]sourceFile, string, error) {
+func readConfiguredLocal(ctx context.Context, cfg config.Config, session *db.Session, stored, id string, limit int64) ([]sourceFile, string, error) {
 	name, boundary, err := findLocalSource(ctx, cfg, session, parser.AgentClaude, stored, func(name string) (bool, error) {
 		return filepath.Base(name) == id+".jsonl", nil
 	})
 	if err != nil {
 		return nil, "", err
 	}
-	files, err := readLocalSource(ctx, boundary, name, id, maxSourceBytes)
+	files, err := readLocalSource(ctx, boundary, name, id, limit)
 	return files, name, err
 }
 

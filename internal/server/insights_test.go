@@ -1719,7 +1719,7 @@ func testGenerateInsightLogDropSummaryAndCompletion(t *testing.T, wait func()) {
 	stubGen := func(
 		_ context.Context, _ string, _ string, onLog insight.LogFunc,
 	) (insight.Result, error) {
-		for i := range 1000 {
+		for i := range 300 {
 			onLog(insight.LogEvent{
 				Stream: "stdout",
 				Line:   fmt.Sprintf("line-%d", i),

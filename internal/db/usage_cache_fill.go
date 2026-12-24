@@ -86,10 +86,11 @@ type usageFillObserver struct {
 }
 
 type usageFillCoordinator struct {
-	archive *DB
-	cache   *usageCache
-	ctx     context.Context
-	cancel  context.CancelFunc
+	cursorBatchSize int
+	archive         *DB
+	cache           *usageCache
+	ctx             context.Context
+	cancel          context.CancelFunc
 
 	mu           sync.Mutex
 	calls        map[string]*usageFillCall
@@ -114,7 +115,8 @@ func newUsageFillCoordinator(
 ) *usageFillCoordinator {
 	ctx, cancel := context.WithCancel(parent)
 	c := &usageFillCoordinator{
-		archive: archive, cache: cache, ctx: ctx, cancel: cancel,
+		cursorBatchSize: usageCursorCopyBatchSize,
+		archive:         archive, cache: cache, ctx: ctx, cancel: cancel,
 		calls:        make(map[string]*usageFillCall),
 		notify:       make(chan usageFillNotification, usageFillNotificationCapacity),
 		done:         make(chan struct{}),
@@ -1635,12 +1637,12 @@ func (c *usageFillCoordinator) readCursorBatch(
 		       cache_write_tokens, cache_read_tokens, charged_microdollars,
 		       is_headless, dedup_key
 		FROM cursor_usage_events WHERE COALESCE(cache_source_id, id) > ? AND COALESCE(cache_source_id, id) <= ?
-		ORDER BY COALESCE(cache_source_id, id) LIMIT ?`, from, target, usageCursorCopyBatchSize)
+		ORDER BY COALESCE(cache_source_id, id) LIMIT ?`, from, target, c.cursorBatchSize)
 	if err != nil {
 		return nil, false, fmt.Errorf("extracting Cursor usage facts: %w", err)
 	}
 	defer rows.Close()
-	installs := make([]usageCursorInstall, 0, usageCursorCopyBatchSize)
+	installs := make([]usageCursorInstall, 0, c.cursorBatchSize)
 	for rows.Next() {
 		var install usageCursorInstall
 		var input, output, cacheWrite, cacheRead int64
@@ -1672,7 +1674,7 @@ func (c *usageFillCoordinator) readCursorBatch(
 	if err := archiveTx.Commit(); err != nil {
 		return nil, false, fmt.Errorf("closing Cursor usage snapshot: %w", err)
 	}
-	return installs, len(installs) < usageCursorCopyBatchSize, nil
+	return installs, len(installs) < c.cursorBatchSize, nil
 }
 
 func (c *usageFillCoordinator) installCursorBatch(

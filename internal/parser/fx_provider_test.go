@@ -196,13 +196,13 @@ func TestFxV2MessageBlobSize(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(blob), 0o755))
 	f, err := os.Create(blob)
 	require.NoError(t, err)
-	require.NoError(t, f.Truncate(maxPersistedToolResultSize+1))
+	require.NoError(t, f.Truncate(65))
 	require.NoError(t, f.Close())
 	info, err := os.Stat(path)
 	require.NoError(t, err)
-	size, err := fxV2SourceSize(t.Context(), path, info.Size())
+	size, err := fxV2SourceSizeWithLimit(t.Context(), path, info.Size(), 64)
 	require.NoError(t, err)
-	assert.Equal(t, info.Size()+maxPersistedToolResultSize+1, size)
+	assert.Equal(t, info.Size()+65, size)
 }
 
 func TestFxV2ToolResultSourceSize(t *testing.T) {

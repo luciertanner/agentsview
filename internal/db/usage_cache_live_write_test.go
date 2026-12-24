@@ -507,7 +507,7 @@ func TestUsageNotificationLeavesCursorRollupForRequest(t *testing.T) {
 	var rollupAttempts int
 	cache.rollup.observer.beforeEnsure = func() {
 		rollupAttempts++
-		assert.Equal(t, usageCursorCopyBatchSize, usageCacheCount(t, cache, "cursor_usage_facts"), "rollup refresh delayed Cursor fact progress")
+		assert.Equal(t, testCursorBatchSize, usageCacheCount(t, cache, "cursor_usage_facts"), "rollup refresh delayed Cursor fact progress")
 	}
 	cache.fill.processNotificationBatch(map[string]bool{"session": true}, true)
 	assert.Positive(t, rollupAttempts)
@@ -519,7 +519,7 @@ func TestUsageNotificationLeavesCursorRollupForRequest(t *testing.T) {
 	require.NoError(t, err)
 	daily, err := database.GetDailyUsage(t.Context(), UsageFilter{Timezone: "UTC"})
 	require.NoError(t, err)
-	assert.Equal(t, 1011, daily.Totals.InputTokens)
+	assert.Equal(t, 10+testCursorBatchSize+1, daily.Totals.InputTokens)
 }
 
 func TestUsageNotificationDeletesSessionAfterReset(t *testing.T) {
