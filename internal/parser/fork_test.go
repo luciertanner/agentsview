@@ -371,6 +371,7 @@ func TestClaudeSessionStartHookRewind(t *testing.T) {
 	const reply = `{"type":"assistant","uuid":"reply","parentUuid":"first","message":{"content":"reply"}}`
 
 	t.Run("mid-session", func(t *testing.T) {
+		t.Parallel()
 		content := testjsonl.JoinJSONL(hook, first, reply,
 			`{"type":"user","uuid":"old","parentUuid":"reply","message":{"content":"discard"}}`,
 			`{"type":"user","uuid":"new","parentUuid":"reply","message":{"content":"keep"}}`,
@@ -380,6 +381,7 @@ func TestClaudeSessionStartHookRewind(t *testing.T) {
 		assertMessage(t, result.Messages[2], RoleUser, "keep")
 	})
 	t.Run("first prompt", func(t *testing.T) {
+		t.Parallel()
 		content := testjsonl.JoinJSONL(hook, first, reply,
 			`{"type":"user","uuid":"new","parentUuid":"hook","message":{"content":"replacement"}}`,
 		)
