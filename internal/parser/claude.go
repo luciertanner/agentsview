@@ -1121,12 +1121,6 @@ func claudeParseSessionFrom(
 		sawCostState           bool
 	)
 
-	if offset > 0 && scan.lastEntryUUID != "" {
-		if err := metadataParents.seed(ctx, path, offset); err != nil {
-			return nil, nil, time.Time{}, 0, err
-		}
-	}
-
 	consumed, _, err := readJSONLFromCounting(
 		ctx, path, offset, scan.limit, func(line string) {
 			// Its only error is cancellation, which the later
@@ -1346,7 +1340,17 @@ func claudeParseSessionFrom(
 		appendMissingEntryUUID(entries) {
 		return nil, nil, time.Time{}, 0, needsFullParse(ErrDAGDetected, "conversation fork")
 	} else if hasDAGFork(entries, scan.lastEntryUUID) {
-		return nil, nil, time.Time{}, 0, needsFullParse(ErrDAGDetected, "conversation fork")
+		if offset > 0 && scan.lastEntryUUID != "" {
+			if err := metadataParents.seed(ctx, path, offset); err != nil {
+				return nil, nil, time.Time{}, 0, err
+			}
+			for i := range entries {
+				entries[i].parentUuid = metadataParents.resolve(entries[i].parentUuid)
+			}
+		}
+		if hasDAGFork(entries, scan.lastEntryUUID) {
+			return nil, nil, time.Time{}, 0, needsFullParse(ErrDAGDetected, "conversation fork")
+		}
 	}
 
 	links = append(links, collectClaudeSubagentLinks(entries)...)
@@ -1651,7 +1655,7 @@ func appendMissingEntryUUID(entries []dagEntry) bool {
 
 // hasDAGFork returns true if the entries contain a fork —
 // i.e. any entry whose parentUuid doesn't point to the
-// immediately preceding entry's uuid. Linear UUID chains
+// immediately preceding entry's uuid, except parallel tool results. Linear UUID chains
 // (each entry parenting the next) are safe for incremental
 // parsing; forks require full DAG processing. Callers skip this
 // check entirely for parseLinear-bound sessions (see
@@ -1663,7 +1667,8 @@ func hasDAGFork(entries []dagEntry, lastEntryUUID string) bool {
 			continue // non-UUID entries are always linear
 		}
 		if lastUUID != "" &&
-			e.parentUuid != lastUUID {
+			e.parentUuid != lastUUID &&
+			!(e.entryType == "user" && gjson.Get(e.line, `message.content.#(type=="tool_result")`).Exists()) {
 			return true
 		}
 		lastUUID = e.uuid
@@ -1980,8 +1985,11 @@ func (parents claudeMetadataParents) add(line string) {
 		return
 	}
 	parent := gjson.Get(line, "parentUuid").Str
-	if gjson.Get(line, "subtype").Str == "compact_boundary" {
-		parent = gjson.Get(line, "logicalParentUuid").Str
+	if parent == "" && gjson.Get(line, "subtype").Str == "compact_boundary" {
+		parent = gjson.Get(line, "compactMetadata.preservedSegment.tailUuid").Str
+		if parent == "" {
+			parent = gjson.Get(line, "logicalParentUuid").Str
+		}
 	}
 	if parent != "" {
 		parents[strings.Clone(uuid)] = strings.Clone(parent)
@@ -2016,7 +2024,7 @@ func parseDAG(
 	// collect the set of all uuids for connectivity checks.
 	children := make(map[string][]int, len(entries))
 	uuidSet := make(map[string]struct{}, len(entries))
-	root := -1
+	var roots []int
 	for i, e := range entries {
 		if err := contextErrEvery(ctx, i); err != nil {
 			return nil, nil, err
@@ -2026,18 +2034,17 @@ func parseDAG(
 		}
 		if e.parentUuid == "" {
 			if i > 0 && (e.entryType != "user" || gjson.Get(e.line, "parentUuid").Raw != "null" || gjson.Get(e.line, "isSidechain").Bool()) {
-				root = -1
+				roots = nil
 				break
 			}
-			root = i
+			roots = append(roots, i)
 		} else {
 			children[e.parentUuid] = append(children[e.parentUuid], i)
 		}
 	}
 
-	// A rewind to the first prompt starts a new root. Follow the latest
-	// one, but preserve file order if the chain is incomplete.
-	if root < 0 {
+	// Preserve file order if the chain is incomplete.
+	if len(roots) == 0 {
 		results, err := parseLinear(
 			ctx, entries, sessionID, project, machine,
 			parentSessionID, fileInfo, subagentMap,
@@ -2059,6 +2066,14 @@ func parseDAG(
 				return results, nil, err
 			}
 		}
+	}
+
+	// Give first-prompt rewinds the same branch selection as later rewinds.
+	root := roots[0]
+	if len(roots) > 1 {
+		root = len(entries)
+		entries = append(entries, dagEntry{})
+		children[""] = roots
 	}
 
 	// Walk from the root, collecting branches.
@@ -2087,8 +2102,10 @@ func parseDAG(
 			if err := contextErrEvery(ctx, len(path)); err != nil {
 				return nil, err
 			}
-			path = append(path, current)
 			uuid := entries[current].uuid
+			if uuid != "" {
+				path = append(path, current)
+			}
 			kids := children[uuid]
 			if len(kids) == 0 {
 				break
@@ -2162,6 +2179,9 @@ func parseDAG(
 	}
 
 	mainPath, err := walkBranch(root, sessionID)
+	if len(roots) > 1 {
+		entries = entries[:root]
+	}
 	if err != nil {
 		return nil, nil, err
 	}

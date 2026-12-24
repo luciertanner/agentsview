@@ -353,7 +353,9 @@ func TestForkDetection_RewindThroughMetadata(t *testing.T) {
 		`{"type":"user","uuid":"old","parentUuid":"time","message":{"content":"discard"}}`,
 		`{"type":"user","uuid":"new","parentUuid":"time","message":{"content":"keep"}}`,
 		`{"type":"system","subtype":"compact_boundary","uuid":"boundary","parentUuid":null,"logicalParentUuid":"new"}`,
-		`{"type":"user","uuid":"next","parentUuid":"boundary","message":{"content":"continue"}}`,
+		`{"type":"system","subtype":"compact_boundary","uuid":"recorded","parentUuid":"boundary","logicalParentUuid":"next"}`,
+		`{"type":"system","subtype":"compact_boundary","uuid":"tail","logicalParentUuid":"missing","compactMetadata":{"preservedSegment":{"tailUuid":"recorded"}}}`,
+		`{"type":"user","uuid":"next","parentUuid":"tail","message":{"content":"continue"}}`,
 	)
 	result := parseTestContent(t, "rewind.jsonl", content, 1)[0]
 	require.Len(t, result.Messages, 4)
@@ -586,4 +588,30 @@ func TestClaudeUnlinkedHistory(t *testing.T) {
 		require.Len(t, result.Messages, 2)
 		assert.Equal(t, "start", result.Messages[0].Content)
 	}
+}
+
+func TestClaudeLongRootRewind(t *testing.T) {
+	t.Parallel()
+	content := testjsonl.JoinJSONL(
+		`{"type":"user","uuid":"a","parentUuid":null,"message":{"content":"one"}}`,
+		`{"type":"user","uuid":"b","parentUuid":"a","message":{"content":"two"}}`,
+		`{"type":"user","uuid":"c","parentUuid":"b","message":{"content":"three"}}`,
+		`{"type":"user","uuid":"d","parentUuid":"c","message":{"content":"four"}}`,
+		`{"type":"user","uuid":"e","parentUuid":null,"message":{"content":"retry"}}`,
+	)
+	results := parseTestContent(t, "long.jsonl", content, 2)
+	assert.Equal(t, "one", results[0].Session.FirstMessage)
+	assert.Equal(t, "retry", results[1].Session.FirstMessage)
+}
+
+func TestClaudeIncrementalParallelResult(t *testing.T) {
+	t.Parallel()
+	content := testjsonl.JoinJSONL(
+		`{"type":"user","uuid":"r2","parentUuid":"a","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"second"}]}}`,
+		`{"type":"assistant","uuid":"b","parentUuid":"r2","message":{"content":"done"}}`,
+	)
+	path := createTestFile(t, "parallel.jsonl", content+"\n")
+	msgs, _, _, err := callParseClaudeSessionFrom(path, 0, 3, "r1")
+	require.NoError(t, err)
+	require.Len(t, msgs, 2)
 }
