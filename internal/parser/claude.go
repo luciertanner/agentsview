@@ -76,6 +76,10 @@ type dagEntry struct {
 	hidden bool
 }
 
+func (e dagEntry) sourceParent() string {
+	return strings.Clone(gjson.Get(e.line, "parentUuid").Str)
+}
+
 // firstOwnCwd returns the working directory of the first row that is not
 // hidden ancestry.
 func firstOwnCwd(entries []dagEntry) string {
@@ -95,9 +99,7 @@ func firstOwnCwd(entries []dagEntry) string {
 // for task notifications and for messages another session sent, which
 // queuedCommandMessage classifies as system rows.
 //
-// These records have no uuid/parentUuid in the common case, so we
-// collect them out of band and splice them into the message stream by
-// timestamp after DAG processing completes.
+// Use the parent to select a branch, then insert by timestamp.
 type claudeAttachment struct {
 	images       promptImages
 	prompt       string
@@ -357,6 +359,7 @@ func claudeParseFile(
 		// Collect agent_progress events for subagent mapping.
 		// Claude Code v2.1+ emits these instead of queue-operation for Agent tool calls.
 		if entryType == "progress" {
+			metadataParents.add(string(lineBytes))
 			if gjson.GetBytes(lineBytes, "data.type").Str == "agent_progress" {
 				tuid := gjson.GetBytes(lineBytes, "parentToolUseID").Str
 				agentID := gjson.GetBytes(lineBytes, "data.agentId").Str
@@ -543,7 +546,7 @@ func claudeParseFile(
 	// snapshots and additive chunks for one response under the same
 	// provider message id. Keep final metadata/token usage while
 	// preserving distinct content blocks from the whole run.
-	entries, err = mergeClaudeAssistantMessageChunksContext(ctx, entries)
+	entries, err = mergeClaudeAssistantMessageChunksContext(ctx, entries, metadataParents)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -591,7 +594,7 @@ func claudeParseFile(
 			ctx, entries, sessionID, project, machine,
 			parentSessionID, fileInfo, subagentMap,
 			globalStart, globalEnd, meta,
-			slices.ContainsFunc(attachments, func(a claudeAttachment) bool { return a.hook != nil }),
+			len(attachments) > 0,
 		)
 	} else {
 		// Fall back to linear processing.
@@ -613,13 +616,12 @@ func claudeParseFile(
 		return nil, nil, parseErr
 	}
 
-	// Hooks follow their native parent into a branch. Queued commands keep
-	// their original timeline routing, as do unresolved hook parents.
+	// Attachments without a known parent stay on the main timeline.
 	if len(attachments) > 0 && len(results) > 0 {
 		byResult := make([][]claudeAttachment, len(results))
 		for _, a := range attachments {
 			owner := 0
-			if a.hook != nil && owners != nil {
+			if owners != nil {
 				owner = owners[metadataParents.resolve(a.sourceParentUUID)]
 			}
 			if owner < 0 {
@@ -1119,6 +1121,12 @@ func claudeParseSessionFrom(
 		sawCostState           bool
 	)
 
+	if offset > 0 && scan.lastEntryUUID != "" {
+		if err := metadataParents.seed(ctx, path, offset); err != nil {
+			return nil, nil, time.Time{}, 0, err
+		}
+	}
+
 	consumed, _, err := readJSONLFromCounting(
 		ctx, path, offset, scan.limit, func(line string) {
 			// Its only error is cancellation, which the later
@@ -1214,6 +1222,7 @@ func claudeParseSessionFrom(
 				return
 			}
 			if entryType == "progress" {
+				metadataParents.add(line)
 				if gjson.Get(line, "data.type").Str == "agent_progress" {
 					tuid := gjson.Get(line, "parentToolUseID").Str
 					agentID := gjson.Get(line, "data.agentId").Str
@@ -1248,16 +1257,13 @@ func claudeParseSessionFrom(
 	}
 
 	// Merge same-message.id streaming runs exactly as the full parser
-	// does before any DAG work. Merging swallows chunk uuids, which
-	// makes the merged entry's parent unresolvable — the same thing
-	// happens in the full parser's post-merge uuid set, driving such
-	// files to linear parsing. Runs that straddle a sync boundary are
+	// does before DAG traversal. Runs that straddle a sync boundary are
 	// detected by the engine's LastClaudeMessageID check on the first
 	// appended assistant message; when a queued command would sort
 	// ahead of that head and mask the check, the parser itself falls
 	// back to a full parse (claudeQueuedCommandMasksSplitDetection).
 	if len(entries) > 1 {
-		entries, err = mergeClaudeAssistantMessageChunksContext(ctx, entries)
+		entries, err = mergeClaudeAssistantMessageChunksContext(ctx, entries, metadataParents)
 		if err != nil {
 			return nil, nil, time.Time{}, 0, err
 		}
@@ -1704,7 +1710,7 @@ func extractMessagesFrom(
 				SourceType:        "system",
 				SourceSubtype:     "compact_boundary",
 				SourceUUID:        e.uuid,
-				SourceParentUUID:  e.parentUuid,
+				SourceParentUUID:  e.sourceParent(),
 				IsSidechain:       gjson.Get(e.line, "isSidechain").Bool(),
 				PromptSource:      strings.Clone(gjson.Get(e.line, "promptSource").Str),
 				IsCompactBoundary: true,
@@ -1768,7 +1774,7 @@ func extractMessagesFrom(
 					SourceSubtype:    subtype,
 					ToolResults:      trs,
 					SourceUUID:       e.uuid,
-					SourceParentUUID: e.parentUuid,
+					SourceParentUUID: e.sourceParent(),
 					IsSidechain:      gjson.Get(e.line, "isSidechain").Bool(),
 					PromptSource:     strings.Clone(gjson.Get(e.line, "promptSource").Str),
 				})
@@ -1821,7 +1827,7 @@ func extractMessagesFrom(
 			SourceType:         e.entryType,
 			SourceSubtype:      claudeAcceptedPlanSubtype(e),
 			SourceUUID:         e.uuid,
-			SourceParentUUID:   e.parentUuid,
+			SourceParentUUID:   e.sourceParent(),
 			IsSidechain:        gjson.Get(e.line, "isSidechain").Bool(),
 			PromptSource:       strings.Clone(gjson.Get(e.line, "promptSource").Str),
 			tokenPresenceKnown: e.entryType == "assistant",
@@ -1945,6 +1951,29 @@ func parseLinear(
 // a new physical chain but keeps the conversation in logicalParentUuid.
 type claudeMetadataParents map[string]string
 
+// The first appended message can point to metadata in the previous window.
+func (parents claudeMetadataParents) seed(ctx context.Context, path string, offset int64) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	reader := claudeBackwardReader{f: f, pos: offset}
+	for ctx.Err() == nil {
+		line, _, ok, err := reader.prev()
+		if err != nil || !ok {
+			return err
+		}
+		switch gjson.GetBytes(line, "type").Str {
+		case "user", "assistant":
+			return nil
+		case "system", "attachment", "progress":
+			parents.add(string(line))
+		}
+	}
+	return ctx.Err()
+}
+
 func (parents claudeMetadataParents) add(line string) {
 	uuid := gjson.Get(line, "uuid").Str
 	if uuid == "" {
@@ -1954,7 +1983,9 @@ func (parents claudeMetadataParents) add(line string) {
 	if gjson.Get(line, "subtype").Str == "compact_boundary" {
 		parent = gjson.Get(line, "logicalParentUuid").Str
 	}
-	parents[strings.Clone(uuid)] = strings.Clone(parent)
+	if parent != "" {
+		parents[strings.Clone(uuid)] = strings.Clone(parent)
+	}
 }
 
 func (parents claudeMetadataParents) resolve(uuid string) string {
@@ -1979,7 +2010,7 @@ func parseDAG(
 	subagentMap map[string]string,
 	globalStart, globalEnd time.Time,
 	meta claudeSessionMeta,
-	collectHookOwners bool,
+	collectAttachmentOwners bool,
 ) ([]ParseResult, map[string]int, error) {
 	// Build parent -> children ordered by line position and
 	// collect the set of all uuids for connectivity checks.
@@ -1994,6 +2025,10 @@ func parseDAG(
 			uuidSet[e.uuid] = struct{}{}
 		}
 		if e.parentUuid == "" {
+			if i > 0 && (e.entryType != "user" || gjson.Get(e.line, "parentUuid").Raw != "null" || gjson.Get(e.line, "isSidechain").Bool()) {
+				root = -1
+				break
+			}
 			root = i
 		} else {
 			children[e.parentUuid] = append(children[e.parentUuid], i)
@@ -2045,6 +2080,7 @@ func parseDAG(
 
 	walkBranch = func(startIdx int, ownerID string) ([]int, error) {
 		var path []int
+		parallel := false
 		current := startIdx
 
 		for current >= 0 {
@@ -2069,6 +2105,25 @@ func parseDAG(
 				if err != nil {
 					return nil, err
 				}
+			}
+			// Tool results without follow-up prompts belong to the same
+			// turn. Keep them alongside the path that continues the chat.
+			var candidates []int
+			for _, kid := range kids {
+				if subtreeTurns[kid] > 0 || !gjson.Get(entries[kid].line, `message.content.#(type=="tool_result")`).Exists() {
+					candidates = append(candidates, kid)
+					continue
+				}
+				side, err := walkBranch(kid, ownerID)
+				if err != nil {
+					return nil, err
+				}
+				path = append(path, side...)
+				parallel = true
+			}
+			kids = candidates
+			if len(kids) == 0 {
+				break
 			}
 			firstChildTurns, channelTurns := subtreeTurns[kids[0]], subtreeChannel[kids[0]]
 			if firstChildTurns <= forkThreshold {
@@ -2100,6 +2155,9 @@ func parseDAG(
 			}
 		}
 
+		if parallel {
+			slices.Sort(path)
+		}
 		return path, ctx.Err()
 	}
 
@@ -2113,7 +2171,7 @@ func parseDAG(
 	)
 	branches = append(branches, forkBranches...)
 	var owners map[string]int
-	if collectHookOwners {
+	if collectAttachmentOwners {
 		owners = make(map[string]int, len(entries))
 		for _, entry := range entries {
 			owners[entry.uuid] = -1 // Known entries on discarded retry branches have no owner.
@@ -2288,10 +2346,11 @@ func extractQueuedCommand(ctx context.Context, line string) (claudeAttachment, b
 		return claudeAttachment{}, false
 	}
 	return claudeAttachment{
-		prompt:       strings.Clone(prompt),
-		images:       images,
-		promptSource: strings.Clone(gjson.Get(line, "promptSource").Str),
-		timestamp:    extractTimestamp(line),
+		sourceParentUUID: strings.Clone(gjson.Get(line, "parentUuid").Str),
+		prompt:           strings.Clone(prompt),
+		images:           images,
+		promptSource:     strings.Clone(gjson.Get(line, "promptSource").Str),
+		timestamp:        extractTimestamp(line),
 	}, true
 }
 
@@ -2514,7 +2573,7 @@ func queuedCommandMessage(
 // single response. The last entry owns metadata and token usage; the
 // merged message content keeps each distinct block in first-seen order.
 func mergeClaudeAssistantMessageChunksContext(
-	ctx context.Context, entries []dagEntry,
+	ctx context.Context, entries []dagEntry, parents claudeMetadataParents,
 ) ([]dagEntry, error) {
 	if len(entries) <= 1 {
 		return entries, ctx.Err()
@@ -2550,9 +2609,18 @@ func mergeClaudeAssistantMessageChunksContext(
 			if err != nil {
 				return nil, err
 			}
+			merged.parentUuid = entries[i].parentUuid
+			for _, chunk := range entries[i : j-1] {
+				if chunk.uuid != "" && merged.uuid != "" && chunk.uuid != merged.uuid {
+					parents[chunk.uuid] = merged.uuid
+				}
+			}
 			result = append(result, merged)
 		}
 		i = j - 1
+	}
+	for i := range result {
+		result[i].parentUuid = parents.resolve(result[i].parentUuid)
 	}
 	return result, ctx.Err()
 }
@@ -3252,7 +3320,7 @@ func extractMessagesContext(
 				SourceType:        "system",
 				SourceSubtype:     "compact_boundary",
 				SourceUUID:        e.uuid,
-				SourceParentUUID:  e.parentUuid,
+				SourceParentUUID:  e.sourceParent(),
 				IsSidechain:       gjson.Get(e.line, "isSidechain").Bool(),
 				PromptSource:      strings.Clone(gjson.Get(e.line, "promptSource").Str),
 				IsCompactBoundary: true,
@@ -3315,7 +3383,7 @@ func extractMessagesContext(
 					SourceSubtype:    subtype,
 					ToolResults:      trs,
 					SourceUUID:       e.uuid,
-					SourceParentUUID: e.parentUuid,
+					SourceParentUUID: e.sourceParent(),
 					IsSidechain:      gjson.Get(e.line, "isSidechain").Bool(),
 					PromptSource:     strings.Clone(gjson.Get(e.line, "promptSource").Str),
 				})
@@ -3366,7 +3434,7 @@ func extractMessagesContext(
 			SourceType:         e.entryType,
 			SourceSubtype:      claudeAcceptedPlanSubtype(e),
 			SourceUUID:         e.uuid,
-			SourceParentUUID:   e.parentUuid,
+			SourceParentUUID:   e.sourceParent(),
 			IsSidechain:        gjson.Get(e.line, "isSidechain").Bool(),
 			PromptSource:       strings.Clone(gjson.Get(e.line, "promptSource").Str),
 			claudeSDKOrigin:    claudeSDKPrompt(e.line),
@@ -3418,7 +3486,7 @@ func claudeBlankUsageMessage(e dagEntry, ordinal int) (ParsedMessage, bool) {
 		IsSystem:           true,
 		SourceType:         e.entryType,
 		SourceUUID:         e.uuid,
-		SourceParentUUID:   e.parentUuid,
+		SourceParentUUID:   e.sourceParent(),
 		IsSidechain:        gjson.Get(e.line, "isSidechain").Bool(),
 		tokenPresenceKnown: true,
 	}
@@ -4062,7 +4130,7 @@ func claudeIDEEnvelopeMessage(
 		SourceType:       "system",
 		SourceSubtype:    subtype,
 		SourceUUID:       claudeIDEEnvelopeSourceUUID(e.uuid),
-		SourceParentUUID: e.parentUuid,
+		SourceParentUUID: e.sourceParent(),
 		IsSidechain:      gjson.Get(e.line, "isSidechain").Bool(),
 	}
 }

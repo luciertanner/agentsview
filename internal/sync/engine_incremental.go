@@ -1011,6 +1011,9 @@ func (e *Engine) tryClaudeSplitSuffixUpdate(
 	scanInc := *inc
 	scanInc.FileSize = runStart
 	scanInc.NextOrdinal = runOrdinal
+	// The stored tip is inside the run we are replacing. Its first
+	// record already passed fork detection when originally imported.
+	scanInc.LastEntryUUID = ""
 	suffix, links, toolCallUpdates, messageUsageUpdates, endedAt, consumed,
 		terminationStatus, _, err := parseFn(file.Path, &scanInc)
 	if err != nil {

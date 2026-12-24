@@ -365,12 +365,12 @@ func TestForkDetection_RewindThroughMetadata(t *testing.T) {
 func TestForkDetection_MultipleRoots(t *testing.T) {
 	t.Parallel()
 	// Rewinding the first prompt starts a new root.
-	content := testjsonl.NewSessionBuilder().
-		AddClaudeUserWithUUID("2024-01-01T10:00:00Z", "root one", "a", "").
-		AddClaudeAssistantWithUUID("2024-01-01T10:00:01Z", "reply one", "b", "a").
-		AddClaudeUserWithUUID("2024-01-01T10:00:02Z", "root two", "c", "").
-		AddClaudeAssistantWithUUID("2024-01-01T10:00:03Z", "reply two", "d", "c").
-		String()
+	content := testjsonl.JoinJSONL(
+		`{"type":"user","uuid":"a","parentUuid":null,"message":{"content":"root one"}}`,
+		`{"type":"assistant","uuid":"b","parentUuid":"a","message":{"content":"reply one"}}`,
+		`{"type":"user","uuid":"c","parentUuid":null,"message":{"content":"root two"}}`,
+		`{"type":"assistant","uuid":"d","parentUuid":"c","message":{"content":"reply two"}}`,
+	)
 
 	results := parseTestContent(t, "multi-root.jsonl", content, 1)
 
@@ -546,4 +546,44 @@ func TestSessionBoundsDAGMainWidenedNotFork(t *testing.T) {
 
 	// Fork session EndedAt should NOT be widened.
 	assert.Equal(t, "2024-01-01T10:01:01Z", formatTime(results[1].Session.EndedAt), "fork EndedAt")
+}
+
+func TestClaudeRewindParallelResults(t *testing.T) {
+	t.Parallel()
+	content := testjsonl.JoinJSONL(
+		`{"type":"user","uuid":"u","message":{"content":"start"}}`,
+		`{"type":"assistant","uuid":"a","parentUuid":"u","message":{"id":"m","content":[{"type":"thinking","thinking":"plan"}]}}`,
+		`{"type":"assistant","uuid":"b","parentUuid":"a","message":{"id":"m","content":[{"type":"text","text":"reply"}]}}`,
+		`{"type":"assistant","uuid":"c","parentUuid":"b","message":{"id":"m","content":[{"type":"tool_use","name":"Read","id":"t1","input":{}}]}}`,
+		`{"type":"assistant","uuid":"d","parentUuid":"c","message":{"id":"m","content":[{"type":"tool_use","name":"Read","id":"t2","input":{}}]}}`,
+		`{"type":"user","uuid":"r1","parentUuid":"c","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"first"}]}}`,
+		`{"type":"user","uuid":"r2","parentUuid":"d","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"second"}]}}`,
+		`{"type":"progress","uuid":"p","parentUuid":"r1"}`,
+		`{"type":"user","uuid":"old","parentUuid":"p","message":{"content":"discard"}}`,
+		`{"type":"attachment","uuid":"q","parentUuid":"old","attachment":{"type":"queued_command","prompt":"discard too"}}`,
+		`{"type":"user","uuid":"new","parentUuid":"p","message":{"content":"keep"}}`,
+	)
+	result := parseTestContent(t, "parallel.jsonl", content, 1)[0]
+	var ids, parents []string
+	for _, m := range result.Messages {
+		ids = append(ids, m.SourceUUID)
+		parents = append(parents, m.SourceParentUUID)
+	}
+	assert.Equal(t, []string{"u", "d", "r1", "r2", "new"}, ids)
+	assert.Equal(t, []string{"", "c", "c", "d", "p"}, parents)
+	assert.Equal(t, 2, result.Session.UserMessageCount)
+}
+
+func TestClaudeUnlinkedHistory(t *testing.T) {
+	t.Parallel()
+	for _, tail := range []string{
+		`{"type":"user","uuid":"next","message":{"content":"continue"}}`,
+		`{"type":"user","uuid":"next","parentUuid":null,"isSidechain":true,"message":{"content":"continue"}}`,
+		testjsonl.JoinJSONL(`{"type":"system","subtype":"compact_boundary","uuid":"cb","parentUuid":null}`, `{"type":"user","uuid":"next","parentUuid":"cb","message":{"content":"continue"}}`),
+	} {
+		content := testjsonl.JoinJSONL(`{"type":"user","uuid":"start","message":{"content":"start"}}`, tail)
+		result := parseTestContent(t, "history.jsonl", content, 1)[0]
+		require.Len(t, result.Messages, 2)
+		assert.Equal(t, "start", result.Messages[0].Content)
+	}
 }

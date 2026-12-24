@@ -1624,10 +1624,9 @@ func TestParseClaudeSessionFrom_LinearBoundSessionAcceptsChainBreaks(
 			// Chain: attachment -> assistant -> system -> user,
 			// exactly as Claude Code writes it. The assistant's
 			// parent is the attachment uuid and the user's parent is
-			// the system uuid; neither is a message entry, so both
-			// breaks are unresolvable for the full parser too.
+			// the system uuid; the attachment points away from the stored tip.
 			appended := `{"type":"attachment","uuid":"att-1",` +
-				`"parentUuid":"stored-tip",` +
+				`"parentUuid":"other-tip",` +
 				`"timestamp":"` + tsEarlyS5 +
 				`","attachment":{"type":"task_reminder"}}` + "\n" +
 				`{"type":"assistant","uuid":"a1",` +
@@ -3474,4 +3473,19 @@ func TestClaudeTypedSkill(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestClaudeIncrementalParentBeforeOffset(t *testing.T) {
+	t.Parallel()
+	prefix := testjsonl.JoinJSONL(
+		`{"type":"user","uuid":"u","message":{"content":"start"}}`,
+		`{"type":"attachment","uuid":"file","parentUuid":"u"}`,
+		`{"type":"system","subtype":"stop_hook_summary","uuid":"hook","parentUuid":"file"}`,
+		`{"type":"system","subtype":"turn_duration","uuid":"time","parentUuid":"hook"}`,
+	) + "\n"
+	path := createTestFile(t, "append.jsonl", prefix+`{"type":"assistant","uuid":"a","parentUuid":"time","message":{"content":"reply"}}`+"\n")
+	msgs, _, _, _, err := claudeParseSessionFrom(t.Context(), path, int64(len(prefix)), claudeIncrementalScan{startOrdinal: 1, lastEntryUUID: "u", storedLinearParse: new(false)})
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
+	assert.Equal(t, "time", msgs[0].SourceParentUUID)
 }
